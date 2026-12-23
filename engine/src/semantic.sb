@@ -1,0 +1,9 @@
+(version 1)
+(allow default)
+(deny network*)
+(allow network-bind network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))
+(deny file-write*)
+(allow file-write*
+  (subpath "@BASE@/vault/.governance/vector")
+  (subpath "@BASE@/embedding/work"))

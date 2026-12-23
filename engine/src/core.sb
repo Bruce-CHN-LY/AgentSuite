@@ -1,0 +1,9 @@
+(version 1)
+(allow default)
+(deny network*)
+(deny file-write*)
+(allow file-write*
+  (subpath "@BASE@/vault/.governance")
+  (subpath "@BASE@/vault/项目")
+  (subpath "@BASE@/vault/交接记录")
+  (subpath "@BASE@/vault/对话归档"))

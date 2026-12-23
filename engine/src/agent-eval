@@ -1,0 +1,6 @@
+#!@PYTHON@ -I
+import sys
+sys.dont_write_bytecode=True
+sys.path.insert(0,'@BASE@/app/lib')
+from benchmark import main
+sys.exit(main())

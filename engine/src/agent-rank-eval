@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/sandbox-exec -f "@BASE@/app/lib/semantic.sb" "@PYTHON@" -B -E -S "@BASE@/app/lib/ranking.py" "$@"

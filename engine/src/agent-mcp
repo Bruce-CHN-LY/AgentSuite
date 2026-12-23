@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+if [ "${1-}" = serve ]; then
+    exec /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)(deny file-write*)' "@PYTHON@" -I -B "@BASE@/app/lib/mcp_bridge.py" "$@"
+fi
+exec "@PYTHON@" -I -B "@BASE@/app/lib/mcp_bridge.py" "$@"

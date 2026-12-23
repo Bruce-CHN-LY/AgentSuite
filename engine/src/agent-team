@@ -1,0 +1,605 @@
+#!@PYTHON@ -I
+"""Local, pull-based collaboration. No network, shell execution or background worker."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import sys
+from datetime import datetime, timezone
+from graphlib import TopologicalSorter, CycleError
+
+ROOT = Path('@BASE@/system')
+DB = ROOT / 'database' / 'agents.db'
+ROLES = {'A00':'总控与验收','A01':'硬件','A02':'嵌入式','A03':'软件','A04':'设计',
+         'A05':'营销','A06':'运维','A07':'测试与验收','A08':'记忆治理'}
+READS = {'role-history','leases','board','show','history','inbox','sent','summary','status','agents'}
+SCHEMA = """
+CREATE TABLE roles(role TEXT PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE tasks(
+ project TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL, scope TEXT NOT NULL,
+ acceptance TEXT NOT NULL, assignee TEXT NOT NULL REFERENCES roles,
+ reviewer TEXT NOT NULL REFERENCES roles, priority INTEGER CHECK(priority BETWEEN 1 AND 3),
+ state TEXT NOT NULL CHECK(state IN ('waiting','ready','running','blocked','review','done')),
+ owner TEXT, rev INTEGER NOT NULL DEFAULT 1, note TEXT NOT NULL DEFAULT '',
+ artifact TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL,
+ CHECK(assignee!=reviewer),
+ CHECK((owner IS NOT NULL)=(state IN ('running','blocked','review'))),
+ PRIMARY KEY(project,id));
+CREATE TABLE edges(project TEXT, task TEXT, prerequisite TEXT,
+ PRIMARY KEY(project,task,prerequisite),
+ FOREIGN KEY(project,task) REFERENCES tasks(project,id),
+ FOREIGN KEY(project,prerequisite) REFERENCES tasks(project,id), CHECK(task!=prerequisite));
+CREATE TABLE messages(id INTEGER PRIMARY KEY, project TEXT NOT NULL, sender TEXT REFERENCES roles,
+ receiver TEXT REFERENCES roles, kind TEXT NOT NULL, priority INTEGER, task TEXT, body TEXT NOT NULL,
+ created TEXT NOT NULL, ack_at TEXT, ack_by TEXT, receipt TEXT,
+ FOREIGN KEY(project,task) REFERENCES tasks(project,id));
+CREATE TABLE events(id INTEGER PRIMARY KEY, project TEXT NOT NULL, task TEXT,
+ role TEXT REFERENCES roles, worker TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL,
+ created TEXT NOT NULL, FOREIGN KEY(project,task) REFERENCES tasks(project,id));
+CREATE INDEX inbox ON messages(project,receiver,ack_at,priority,id);
+CREATE INDEX eventtask ON events(project,task,id);
+CREATE INDEX pool ON tasks(project,assignee,state,priority);
+CREATE TABLE requests(project TEXT, role TEXT, request TEXT, digest TEXT, response TEXT,
+ PRIMARY KEY(project,role,request));
+PRAGMA user_version=1;
+"""
+
+def check(cond, msg):
+    if not cond:
+        raise ValueError(msg)
+
+def stamp():
+    return datetime.now(timezone.utc).isoformat(timespec='milliseconds')
+
+def ident(v):
+    check(isinstance(v,str) and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}',v),'标识需为 1–64 个英文、数字或 ._-，以字母或数字开头')
+    return v
+
+def content(v, cap=800):
+    check(isinstance(v,str) and 0<len(v.strip())<=cap and v.isprintable(),'内容不能为空、超长或含控制字符')
+    check(not re.search(r'(?i)-----BEGIN .*PRIVATE KEY|\bBearer\s+\S+|(?:password|api[_ -]?key|密码|密钥|token)\s*[:=：]|\b(?:sk-|ghp_)[\w-]{14,}',v),'疑似凭据，请脱敏后重试')
+    return v.strip()
+
+def worker(a):
+    raw=os.getenv('CODEX_THREAD_ID') or os.getenv('CODEX_SESSION_ID')
+    if raw:
+        return 'thread-'+hashlib.sha256(raw.encode()).hexdigest()[:16]
+    return 'local-'+ident(a.worker) if a.worker else None
+
+import time,unicodedata
+TOOLS={'work','review','mail','reserve','memory','evidence'}
+EXTENSIONS="""
+CREATE TABLE IF NOT EXISTS profiles(role TEXT REFERENCES roles, rev INTEGER, body TEXT NOT NULL, changed TEXT, actor TEXT, PRIMARY KEY(role,rev));
+CREATE TABLE IF NOT EXISTS leases(id INTEGER PRIMARY KEY, project TEXT, task TEXT, role TEXT, owner TEXT, target TEXT, label TEXT, expires INTEGER, released TEXT, reason TEXT, FOREIGN KEY(project,task) REFERENCES tasks(project,id));
+CREATE UNIQUE INDEX IF NOT EXISTS leased_path ON leases(target) WHERE released IS NULL;
+"""
+def migrate(db):
+    for sql in EXTENSIONS.split(';'):
+        if sql.strip():db.execute(sql)
+    for role,name in ROLES.items():
+        config=dict(name=name,instructions='按已授权的任务与验收标准工作',skills=[],projects=['*'],tools=sorted(TOOLS),mode='readonly',budget=3,enabled=True)
+        db.execute('INSERT OR IGNORE INTO profiles VALUES(?,?,?,?,?)',(role,1,json.dumps(config,ensure_ascii=False),stamp(),'bootstrap'))
+
+def registry(db):
+    return {r[0]:dict(json.loads(r[2]),rev=r[1],role=r[0]) for r in db.execute(
+        'SELECT p.role,p.rev,p.body FROM profiles p JOIN (SELECT role,max(rev) rev FROM profiles GROUP BY role) USING(role,rev) ORDER BY p.role')}
+
+def permit(db,role,project,tool=None):
+    cfg=registry(db).get(role)
+    check(cfg and cfg['enabled'],'角色不存在或已停用')
+    check('*' in cfg['projects'] or project in cfg['projects'],'角色无此项目权限')
+    if tool:check(tool in cfg['tools'],'角色未获授权使用 '+tool)
+    return cfg
+
+def role_cmd(db,a):
+    key=a.key
+    check(re.fullmatch(r'A(?:[0-9]{2}|[1-9][0-9]{2,5})',key),'角色编号示例 A09、A10、A100')
+    if a.cmd=='role-history':
+        return dict(versions=[dict(rev=r[0],config=json.loads(r[1]),changed=r[2],actor=r[3]) for r in db.execute('SELECT rev,body,changed,actor FROM profiles WHERE role=? ORDER BY rev DESC',(key,))])
+    check(a.agent=='A00' and worker(a),'需要 A00 和会话标识')
+    old=registry(db).get(key)
+    check(a.rev==(old['rev'] if old else 0),'版本变化，请刷新')
+    config=json.loads(sys.stdin.read(20001) if a.input=='-' else Path(a.input).read_text())
+    check(type(config)==dict and config.keys()=={'name','instructions','skills','tools','mode','budget','projects','enabled'},'配置字段不完整')
+    for k,n in [('name',36),('instructions',600)]:config[k]=content(config[k],n)
+    for k in ('skills','tools','projects'):
+        values=config[k]
+        check(type(values)==list and len(values)<=64 and all(type(x)==str for x in values) and len(set(values))==len(values),'列表无效或重复')
+    check(set(config['tools'])<=TOOLS and config['projects'],'请选择有效能力和项目')
+    for value in config['skills']:content(value,60)
+    if config['projects']!=['*']:
+        for project in config['projects']:
+            check(ident(project) not in ('personal','shared-experience') and not ident(project).endswith('-personal'),'禁止私人项目')
+    check(type(config['enabled'])==bool and config['mode'] in ('manual','readonly') and type(config['budget'])==int and 1<=config['budget']<=3,'执行方式或额度异常')
+    if key=='A00':
+        check(config['enabled'] and config['projects']==['*'] and set(config['tools'])==TOOLS and config['mode']=='readonly','保留总控基本能力')
+    # No change may alter an existing lease, approval assignment or dispatch grant.
+    check(not db.execute("SELECT 1 FROM tasks WHERE state!='done' AND (assignee=? OR reviewer=?)",(key,key)).fetchone(),'先处理或改派未完成任务')
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='dispatch_jobs'").fetchone():
+        check(not db.execute("SELECT 1 FROM dispatch_jobs WHERE state IN ('queued','running','deciding','help','human','consult')").fetchone(),'存在未结束的调度授权，配置被冻结')
+    db.execute('INSERT INTO roles VALUES(?,?) ON CONFLICT(role) DO UPDATE SET name=excluded.name',(key,config['name']))
+    db.execute('INSERT INTO profiles VALUES(?,?,?,?,?)',(key,a.rev+1,json.dumps(config,ensure_ascii=False),stamp(),worker(a)))
+    return dict(profile=registry(db)[key])
+
+def target_key(path):
+    p=Path(content(path,500))
+    check(p.is_absolute(),'预约请提供绝对路径')
+    canonical=unicodedata.normalize('NFC',str(p.resolve())).casefold()
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+def expire(db):
+    db.execute("UPDATE leases SET released=?,reason='expired' WHERE released IS NULL AND expires<=?",(stamp(),int(time.time())))
+
+def conflict(db,p,key,path):
+    row=db.execute('SELECT project,task FROM leases WHERE target=? AND released IS NULL AND expires>?',(target_key(path),int(time.time()))).fetchone()
+    if row and (row[0],row[1])!=(p,key):
+        raise ValueError('文件已预约，冲突任务 '+(row[1] if row[0]==p else '位于其他项目'))
+
+def lease(t,a):
+    expire(t.db)
+    r=t.task(a.id)
+    check(r['state']=='running' and r['rev']==a.rev and r['owner']==t.w and r['assignee']==t.role,'请核对执行者、领取会话与任务版本')
+    target=target_key(a.path)
+    conflict(t.db,t.p,a.id,a.path)
+    active=t.sql('SELECT * FROM leases WHERE target=? AND released IS NULL',target).fetchone()
+    if active:check(active['owner']==t.w,'预约会话已变更')
+    if a.cmd=='reserve':
+        check(1<=a.minutes<=480,'预约时间为 1 至 480 分钟')
+        until=int(time.time())+a.minutes*60
+        if active:t.sql('UPDATE leases SET expires=? WHERE id=?',until,active['id'])
+        else:t.sql('INSERT INTO leases(project,task,role,owner,target,label,expires) VALUES(?,?,?,?,?,?,?)',t.p,a.id,t.role,t.w,target,Path(a.path).name,until)
+        t.event(a.id,'reserved',target=target,expires=until)
+        return dict(expires=until,owner=t.w,target=target)
+    check(active,'预约不存在或已过期')
+    reason=content(a.note)
+    t.sql('UPDATE leases SET released=?,reason=? WHERE id=?',stamp(),reason,active['id'])
+    t.event(a.id,'unreserved',target=target,reason=reason)
+    return dict(reason=reason,target=target)
+
+def connect(initialize,readonly):
+    check(not any(p.is_symlink() for p in [DB,*DB.parents]),'拒绝符号链接数据库路径')
+    if initialize:
+        for d in (ROOT,DB.parent):
+            d.mkdir(mode=0o700,exist_ok=True)
+    for d in (ROOT,DB.parent):
+        check(d.is_dir() and d.stat().st_uid==os.getuid() and not d.stat().st_mode&0o077,'数据库目录未初始化或权限不安全')
+    if DB.exists():
+        s=DB.stat()
+        check(DB.is_file() and s.st_uid==os.getuid() and not s.st_mode&0o077 and s.st_nlink==1,'数据库权限或类型异常')
+    else:
+        check(initialize,'请先初始化，禁止静默创建空库')
+    mode='ro' if readonly else ('rwc' if initialize else 'rw')
+    db=sqlite3.connect(DB.as_uri()+'?mode='+mode,uri=True,timeout=10,isolation_level=None)
+    db.row_factory=sqlite3.Row
+    db.execute('PRAGMA foreign_keys=ON')
+    db.execute('PRAGMA trusted_schema=OFF')
+    if not readonly:
+        db.execute('PRAGMA synchronous=FULL')
+    db.execute('BEGIN' if readonly else 'BEGIN IMMEDIATE')
+    ver=db.execute('PRAGMA user_version').fetchone()[0]
+    if initialize and ver==0:
+        check(not db.execute("SELECT 1 FROM sqlite_master").fetchone(),'拒绝覆盖未知数据库')
+        for sql in SCHEMA.split(';'):
+            if sql.strip():
+                db.execute(sql)
+        db.executemany('INSERT INTO roles VALUES(?,?)',ROLES.items())
+    else:
+        check(ver==1,'不支持的数据库版本')
+    if initialize:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='profiles'").fetchone():
+            check(set(ROLES)<=set(registry(db)),'缺少角色版本，不得覆盖修复')
+        migrate(db)
+    cfg=registry(db)
+    check(set(ROLES)<=set(cfg) and dict(db.execute('SELECT * FROM roles'))=={k:r['name'] for k,r in cfg.items()},'角色表版本不匹配')
+    return db
+
+def artifact_data(name):
+    p=Path(name).absolute()
+    check(not any(q.is_symlink() for q in [p,*p.parents]) and p.resolve()==p,'拒绝链接或非规范路径')
+    check(not any(part.startswith('.') for part in p.parts) and p.name.lower() not in ('credentials.json','auth.json','id_rsa','id_ed25519') and p.suffix.lower() not in ('.pem','.key','.p12','.db','.sqlite','.env'),'不收录隐私配置或凭据')
+    check(p.is_file() and p.stat().st_nlink==1 and p.stat().st_size<=16*1024*1024,'请选择实际文件，最大 16 MiB。非文件使用 receipt:编号@版本')
+    with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW),'rb') as f:
+        data=f.read(16*1024*1024+1)
+    check(len(data)<=16*1024*1024,'文件过大')
+    check(not re.search(rb'(?i)-----BEGIN .*PRIVATE KEY|Bearer[ ]+\S+|(?:password|api[_ -]?key|token)\s*[:=]|(?:sk-|ghp_)[a-z0-9_-]{14,}',data),'凭据特征，请先脱敏')
+    return str(p),data
+
+def binding(name,store=False):
+    if name.startswith('receipt:'):
+        check(re.fullmatch(r'receipt:[A-Za-z0-9_.-]{1,80}@[A-Za-z0-9_.-]{1,80}',name),'需要 receipt:编号@版本')
+        return name,dict(kind='receipt',digest=hashlib.sha256(name.encode()).hexdigest()),None
+    name,data=artifact_data(name)
+    digest=hashlib.sha256(data).hexdigest()
+    directory=ROOT/'artifacts'
+    check(not directory.is_symlink(),'不安全的成果目录')
+    if store:directory.mkdir(mode=0o700,exist_ok=True)
+    check(directory.stat().st_uid==os.getuid() and not directory.stat().st_mode&0o077,'成果目录权限不安全')
+    copy=directory/digest
+    if store and not copy.exists():
+        import tempfile
+        fd,temp=tempfile.mkstemp(dir=directory)
+        try:
+            with os.fdopen(fd,'wb') as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp,copy)
+        finally:Path(temp).unlink(missing_ok=True)
+    check(not copy.is_symlink() and copy.is_file() and copy.read_bytes()==data,'成果已改变或备份缺失，请退回重新提交')
+    return content(name,500),dict(kind='file',digest=digest),data
+
+class Team:
+    def __init__(self,db,a):
+        self.db,self.a,self.p,self.role,self.w=db,a,a.project,a.agent,worker(a)
+
+    def sql(self,query,*args):
+        return self.db.execute(query,args)
+
+    def task(self,key):
+        row=self.sql('SELECT * FROM tasks WHERE project=? AND id=?',self.p,ident(key)).fetchone()
+        check(row,'当前项目没有该任务')
+        return dict(row)
+
+    def prereqs(self,key):
+        rows=self.sql('''SELECT t.id,t.state,t.artifact FROM edges e JOIN tasks t
+            ON t.project=e.project AND t.id=e.prerequisite WHERE e.project=? AND e.task=? ORDER BY t.id''',self.p,key)
+        return [dict(r) for r in rows]
+
+    def event(self,key,action,**fields):
+        self.sql('INSERT INTO events(project,task,role,worker,action,detail,created) VALUES(?,?,?,?,?,?,?)',
+                 self.p,key,self.role,self.w,action,json.dumps(fields,ensure_ascii=False),stamp())
+
+    def message(self,to,kind,body,task=None,priority=2):
+        return self.sql('''INSERT INTO messages(project,sender,receiver,kind,priority,task,body,created)
+            VALUES(?,?,?,?,?,?,?,?)''',self.p,self.role,to,kind,priority,task,body,stamp()).lastrowid
+
+    def change(self,t,action,**fields):
+        if action in ('assign','release','submit','block') or 'owner' in fields and fields['owner']!=t['owner']:
+            expire(self.db)
+            self.sql('UPDATE leases SET released=?,reason=? WHERE project=? AND task=? AND released IS NULL',stamp(),action,self.p,t['id'])
+        keys=','.join(k+'=?' for k in fields)
+        result=self.sql('UPDATE tasks SET '+keys+',rev=rev+1,updated=? WHERE project=? AND id=? AND rev=?',
+                        *fields.values(),stamp(),self.p,t['id'],t['rev'])
+        check(result.rowcount==1,'版本变化，请重新读取任务')
+        self.event(t['id'],action,rev=t['rev']+1,**fields)
+
+    def pool(self):
+        return [dict(r) for r in self.sql('''SELECT id,title,assignee,reviewer,priority,state,owner,rev,updated
+             FROM tasks WHERE project=? ORDER BY priority DESC,id''',self.p)]
+
+    def refresh(self):
+        keys=[]
+        for row in self.sql("SELECT id FROM tasks WHERE project=? AND state='waiting' ORDER BY id",self.p).fetchall():
+            key=row['id']
+            if all(d['state']=='done' for d in self.prereqs(key)):
+                t=self.task(key)
+                self.change(t,'unlocked',state='ready')
+                self.message(t['assignee'],'ready','前置任务均已验收，可领取。',key,t['priority'])
+                keys.append(key)
+        return keys
+
+    def validate_graph(self):
+        graph={r['id']:[] for r in self.pool()}
+        for key,pred in self.sql('SELECT task,prerequisite FROM edges WHERE project=?',self.p):
+            graph[key].append(pred)
+        try:
+            TopologicalSorter(graph).prepare()
+        except CycleError:
+            raise ValueError('依赖形成循环，已拒绝整个变更')
+
+    def link(self,key,deps):
+        check(isinstance(deps,list) and len(deps)<=100,'依赖应为任务编号数组，最多 100 项')
+        for d in deps:
+            check(ident(d)!=key,'不能依赖自身')
+            self.task(d)
+        check(len(set(deps))==len(deps),'依赖编号重复')
+        self.sql('DELETE FROM edges WHERE project=? AND task=?',self.p,key)
+        for d in deps:
+            self.sql('INSERT INTO edges VALUES(?,?,?)',self.p,key,d)
+
+    def plan(self):
+        a=self.a
+        check(self.role=='A00','仅总控建立任务')
+        if a.cmd=='plan':
+            check(a.input.is_file() and a.input.stat().st_size<=512000,'计划文件不存在或过大')
+            rows=json.loads(self.plan_text if hasattr(self,'plan_text') else a.input.read_text())
+        else:
+            rows=[dict(id=a.id,title=a.title,scope=a.scope,acceptance=a.acceptance,assignee=a.to,
+                       reviewer=a.reviewer,priority=a.priority,depends=a.depends)]
+        check(isinstance(rows,list) and 1<=len(rows)<=100,'计划为 1–100 个任务的 JSON 数组')
+        for r in rows:
+            need={'id','title','scope','acceptance','assignee'}
+            check(isinstance(r,dict) and need<=r.keys()<=need|{'depends','reviewer','priority'},'计划字段缺失或未知')
+            key=ident(r['id'])
+            to=r['assignee']
+            rev=r.get('reviewer') or ('A07' if to=='A00' else 'A00')
+            priority=r.get('priority',2)
+            permit(self.db,to,self.p,'work')
+            permit(self.db,rev,self.p,'review')
+            check(rev!=to,'执行和验收须为不同的已登记角色')
+            check(type(priority)==int and 1<=priority<=3,'优先级为 1–3')
+            check(not self.sql('SELECT 1 FROM tasks WHERE project=? AND id=?',self.p,key).fetchone(),'编号已存在 '+key)
+            self.sql('''INSERT INTO tasks(project,id,title,scope,acceptance,assignee,reviewer,priority,state,updated)
+                       VALUES(?,?,?,?,?,?,?,?,'waiting',?)''',self.p,key,content(r['title'],160),
+                     content(r['scope']),content(r['acceptance']),to,rev,priority,stamp())
+        for r in rows:
+            self.link(r['id'],r.get('depends',[]))
+        self.validate_graph()
+        results=[]
+        for r in rows:
+            key=r['id']
+            t=self.task(key)
+            state='waiting' if any(p['state']!='done' for p in self.prereqs(key)) else 'ready'
+            self.sql('UPDATE tasks SET state=? WHERE project=? AND id=?',state,self.p,key)
+            self.event(key,'created',rev=1,state=state,**r)
+            self.message(t['assignee'],'assigned',t['title']+' · '+state,key,t['priority'])
+            results.append(dict(id=key,state=state,rev=1))
+        return {'created':results}
+
+    def bound(self,t):
+        row=self.sql("SELECT detail FROM events WHERE project=? AND task=? AND action='artifact_bound' ORDER BY id DESC LIMIT 1",self.p,t['id']).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def submit(self,t,name,proof):
+        if not name.startswith('receipt:'):conflict(self.db,self.p,t['id'],str(Path(name).absolute()))
+        name,b,_=binding(content(name,500),True)
+        self.event(t['id'],'artifact_bound',rev=t['rev']+1,**b)
+        self.change(t,'submit',state='review',artifact=name,evidence=content(proof),note='')
+
+    def recheck(self,t,receipt=None):
+        b=self.bound(t)
+        check(b and b['rev']==t['rev']-int(t['state']=='done'),'缺少该次提交的版本，请退回重新提交')
+        name,now,data=binding(t['artifact'])
+        check(all(b.get(k)==v for k,v in now.items()),'成果版本已改变，请退回重新提交')
+        if b['kind']=='receipt':check(receipt==name,'请独立核查非文件版本并提供 --receipt receipt:编号@版本')
+        return b,data
+
+    def transition(self):
+        a=self.a
+        t=self.task(a.id)
+        key,st,cmd=t['id'],t['state'],a.cmd
+        check(t['rev']==a.rev,'任务版本已变化，请先 show 再操作')
+        to,reviewer=t['assignee'],t['reviewer']
+        owns=self.role==to and t['owner']==self.w
+        unlocked=[]
+        if cmd=='deps':
+            check(self.role=='A00' and st in ('waiting','ready'),'仅总控可调整未领取任务的依赖')
+            self.link(key,a.depends)
+            self.validate_graph()
+            state='waiting' if any(d['state']!='done' for d in self.prereqs(key)) else 'ready'
+            self.change(t,cmd,state=state,note='依赖已更新 '+','.join(a.depends))
+            self.message(to,'dependencies','前置任务调整，当前状态 '+state,key)
+        elif cmd=='assign':
+            check(self.role=='A00' and st in ('waiting','ready','blocked','running'),'仅总控能改派未进入验收的任务')
+            newrev=a.reviewer or reviewer
+            permit(self.db,a.to,self.p,'work')
+            permit(self.db,newrev,self.p,'review')
+            check(a.to!=newrev,'不能由执行角色自行验收')
+            note=content(a.note)
+            self.change(t,cmd,assignee=a.to,reviewer=newrev,owner=None,
+                        state='waiting' if st=='waiting' else 'ready',note=note)
+            self.message(to,'revoked','旧领取失效，请停止写入并核对任务。'+note,key,3)
+            self.message(a.to,'assigned',note,key,t['priority'])
+        elif cmd=='claim':
+            check(self.role==to and st=='ready','仅指定角色可领取就绪任务')
+            check(all(d['state']=='done' for d in self.prereqs(key)),'依赖未通过验收')
+            self.change(t,cmd,state='running',owner=self.w)
+        elif cmd in ('approve','reject'):
+            check(st=='review' and self.role==reviewer,'仅指定验收角色可处理待验收任务')
+            note=content(a.note)
+            if cmd=='approve':
+                b,_=self.recheck(t,a.receipt)
+                self.event(key,'artifact_checked',submission=t['rev'],digest=b['digest'],basis=note,
+                           result='file_match' if b['kind']=='file' else 'reviewer_confirmed')
+            state='done' if cmd=='approve' else 'ready'
+            # Rejected artifacts remain in history, never as current deliverables.
+            clear={} if cmd=='approve' else dict(artifact='',evidence='')
+            self.change(t,cmd,state=state,owner=None,note=note,**clear)
+            self.message(to,cmd,note,key,t['priority'])
+            if state=='done':
+                unlocked=self.refresh()
+        else:
+            check(owns,'仅实际领取该任务的角色和会话可以更新')
+            check(st in ('running','blocked'),'请检查任务当前状态')
+            if cmd=='submit':
+                check(st=='running','阻塞中不能提交')
+                self.submit(t,a.artifact,a.evidence)
+                self.message(reviewer,'review','已提交，请核对成果及验收条件。',key,t['priority'])
+            else:
+                note=content(a.note)
+                if cmd=='release':
+                    self.change(t,cmd,state='ready',owner=None,note=note)
+                    self.message(to,'released',note,key,t['priority'])
+                elif cmd=='block':
+                    check(st=='running','仅执行中可标记阻塞')
+                    self.change(t,cmd,state='blocked',note=note)
+                    self.message('A00','blocked',note,key,3)
+                elif cmd=='resume':
+                    check(st=='blocked','仅阻塞中可恢复')
+                    self.change(t,cmd,state='running',note=note)
+                    self.message('A00','resumed',note,key)
+                elif cmd=='progress':
+                    self.change(t,cmd,note=note)
+                else:
+                    raise ValueError('未知动作')
+        current=self.task(key)
+        return dict(task=current,unlocked=unlocked)
+
+    def execute(self):
+        a=self.a
+        cmd=a.cmd
+        if cmd in ('init','status'):
+            check(self.sql('PRAGMA quick_check').fetchone()[0]=='ok' and not self.sql('PRAGMA foreign_key_check').fetchone(),'数据库检查失败')
+            return dict(database=str(DB),schema=1,roles=len(registry(self.db)),integrity='ok',worker=self.w,
+                        tasks=self.sql('SELECT COUNT(*) FROM tasks').fetchone()[0],
+                        messages=self.sql('SELECT COUNT(*) FROM messages').fetchone()[0])
+        if cmd=='agents':
+            return dict(roles=dict(self.sql('SELECT * FROM roles')),profiles=registry(self.db),worker=self.w)
+        if cmd in ('reserve','unreserve'):return lease(self,a)
+        if cmd=='leases':
+            return dict(leases=[dict(r) for r in self.sql('SELECT * FROM leases WHERE project=? AND (released IS NULL AND expires>? OR ?) ORDER BY id DESC LIMIT 200',self.p,int(time.time()),int(a.all))])
+        if cmd in ('add','plan'):
+            return self.plan()
+        if cmd in ('board','summary'):
+            rows=self.pool()
+            if cmd=='board':
+                if a.mine:
+                    rows=[r for r in rows if r['assignee']==self.role or (r['reviewer']==self.role and r['state']=='review')]
+                if a.state:
+                    rows=[r for r in rows if r['state']==a.state]
+            for r in rows:
+                r['waiting_for']=[p['id'] for p in self.prereqs(r['id']) if p['state']!='done']
+                if cmd=='summary':
+                    t=self.task(r['id'])
+                    r.update(note=t['note'],artifact=t['artifact'] if r['state']=='done' else '')
+            return dict(tasks=rows,unread=self.sql('SELECT COUNT(*) FROM messages WHERE project=? AND receiver=? AND ack_at IS NULL',self.p,self.role).fetchone()[0])
+        if cmd=='show':
+            t=self.task(a.id)
+            return dict(task=t,leases=[dict(x) for x in self.sql('SELECT label,role,owner,expires FROM leases WHERE project=? AND task=? AND released IS NULL AND expires>?',self.p,a.id,int(time.time()))],prerequisites=self.prereqs(a.id),binding=self.bound(t) if t['state'] in ('done','review') else None)
+        if cmd=='history':
+            self.task(a.id)
+            events=[dict(r) for r in self.sql('SELECT * FROM events WHERE project=? AND task=? ORDER BY id DESC LIMIT ?',self.p,a.id,a.limit)]
+            for row in events:
+                row['detail']=json.loads(row['detail'])
+            return dict(events=events)
+        if cmd=='send':
+            permit(self.db,a.to,self.p,'mail')
+            if a.task:
+                self.task(a.task)
+            mid=self.message(a.to,a.kind,content(a.body),a.task,a.priority)
+            self.event(a.task,'send',message=mid,recipient=a.to)
+            return dict(message_id=mid)
+        if cmd in ('inbox','sent'):
+            direction='receiver' if cmd=='inbox' else 'sender'
+            q=f'SELECT * FROM messages WHERE project=? AND {direction}=?'
+            if cmd=='inbox' and not a.all:
+                q+=' AND ack_at IS NULL'
+            q+=' AND id<? ORDER BY id DESC LIMIT ?'
+            data=[dict(r) for r in self.sql(q,self.p,self.role,a.before,a.limit)]
+            return dict(messages=data,next_before=data[-1]['id'] if len(data)==a.limit else None)
+        if cmd=='ack':
+            note=content(a.note)
+            change=self.sql('UPDATE messages SET ack_at=?,ack_by=?,receipt=? WHERE id=? AND project=? AND receiver=? AND ack_at IS NULL',
+                            stamp(),self.w,note,a.mid,self.p,self.role)
+            check(change.rowcount==1,'消息不存在、已确认或收件角色不匹配')
+            row=self.sql('SELECT task FROM messages WHERE id=?',(a.mid)).fetchone()
+            self.event(row['task'],'ack',message=a.mid)
+            return dict(acknowledged=a.mid)
+        return self.transition()
+
+    def run(self):
+        a=self.a
+        if a.cmd in ('role-set','role-history'):return role_cmd(self.db,a)
+        if a.cmd not in ('init','agents','status'):
+            check(self.role and self.p,'需明确指定 -p 项目 -a 角色')
+            ident(self.p)
+            check(self.p not in ('personal','shared-experience') and not self.p.endswith('-personal'),'个人和经验库不能用作协作项目')
+            tool=('review' if a.cmd in ('approve','reject') else 'mail' if a.cmd in ('send','inbox','sent','ack') else
+                  'reserve' if a.cmd in ('reserve','unreserve') else 'work' if a.cmd in ('claim','progress','block','resume','release','submit') else None)
+            permit(self.db,self.role,self.p,tool)
+        if a.cmd not in READS and a.cmd!='init':
+            check(self.w,'终端运行时请在命令前指定 --worker 会话代号')
+        if not a.request:
+            return self.execute()
+        check(a.cmd not in READS and a.cmd!='init','仅业务写入接受 --request')
+        ident(a.request)
+        payload=json.dumps([vars(a),self.w],default=str,sort_keys=True)
+        if a.cmd=='plan':
+            check(a.input.is_file() and a.input.stat().st_size<=512000,'计划文件无效')
+            self.plan_text=a.input.read_text()
+            payload+=self.plan_text
+        digest=hashlib.sha256(payload.encode()).hexdigest()
+        keys=(self.p,self.role,a.request)
+        old=self.sql('SELECT digest,response FROM requests WHERE project=? AND role=? AND request=?',*keys).fetchone()
+        if old:
+            check(old['digest']==digest,'相同请求号对应了不同命令')
+            return dict(json.loads(old['response']),replayed=True)
+        out=self.execute()
+        self.sql('INSERT INTO requests VALUES(?,?,?,?,?)',*keys,digest,json.dumps(out,ensure_ascii=False))
+        return out
+
+def parse():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('-p','--project')
+    p.add_argument('-a','--agent')
+    p.add_argument('--worker',help='terminal fallback when no Codex thread ID exists')
+    p.add_argument('--request',help='stable key for safely retrying a write')
+    sub=p.add_subparsers(dest='cmd',required=True)
+    for name in ('init','status','agents','summary'):
+        sub.add_parser(name)
+    s=sub.add_parser('role-set')
+    s.add_argument('key')
+    s.add_argument('--input',required=True)
+    s.add_argument('--rev',required=True,type=int)
+    sub.add_parser('role-history').add_argument('key')
+    sub.add_parser('leases').add_argument('--all',action='store_true')
+    for op in ('reserve','unreserve'):
+        s=sub.add_parser(op)
+        s.add_argument('id')
+        s.add_argument('--rev',required=True,type=int)
+        s.add_argument('--path',required=True)
+        if op=='reserve':s.add_argument('--minutes',type=int,default=60)
+        else:s.add_argument('--note',required=True)
+    s=sub.add_parser('board')
+    s.add_argument('--mine',action='store_true')
+    s.add_argument('--state',choices=('waiting','ready','running','blocked','review','done'))
+    sub.add_parser('plan').add_argument('--input',type=Path,required=True)
+    for c in ('add','show','history','claim','progress','release','block','resume','submit','approve','reject','assign','deps','send','inbox','sent','ack'):
+        s=sub.add_parser(c)
+        if c not in ('send','inbox','sent','ack'):
+            s.add_argument('id')
+            if c not in ('add','show','history'):
+                s.add_argument('--rev',required=True,type=int)
+        if c in ('progress','release','block','resume','approve','reject','assign','ack'):
+            s.add_argument('--note',required=True)
+        if c in ('add','assign','send'):
+            s.add_argument('--to',required=True)
+        if c in ('add','assign'):
+            s.add_argument('--reviewer')
+        if c in ('add','deps'):
+            s.add_argument('--depends',nargs='*',default=[],required=c=='deps')
+        if c in ('add','send'):
+            s.add_argument('--priority',choices=(1,2,3),type=int,default=2)
+        if c=='add':
+            for f in ('title','scope','acceptance'):
+                s.add_argument('--'+f,required=True)
+        if c=='approve':s.add_argument('--receipt')
+        if c=='submit':
+            s.add_argument('--artifact',required=True)
+            s.add_argument('--evidence',required=True)
+        if c=='send':
+            s.add_argument('--body',required=True)
+            s.add_argument('--kind',default='note',choices=('note','question','reply','change','handoff'))
+            s.add_argument('--task')
+        if c=='ack':
+            s.add_argument('mid',type=int)
+        if c in ('inbox','sent','history'):
+            s.add_argument('--limit',type=int,default=20)
+        if c in ('inbox','sent'):
+            s.add_argument('--before',type=int,default=2**63-1)
+        if c=='inbox':
+            s.add_argument('--all',action='store_true')
+    return p.parse_args()
+
+def main():
+    os.umask(0o077)
+    a=parse()
+    try:
+        check(1<=getattr(a,'limit',1)<=100,'单次最多 100 条')
+        db=connect(a.cmd=='init',a.cmd in READS)
+        try:
+            result=Team(db,a).run()
+            db.commit()
+        finally:
+            db.close()
+        print(json.dumps(dict(ok=True,project=a.project,agent=a.agent,**result),ensure_ascii=False,indent=2))
+    except (ValueError,TypeError,OSError,sqlite3.Error,OverflowError) as exc:
+        print(json.dumps(dict(ok=False,error=str(exc)[:260]),ensure_ascii=False))
+        return 2
+    return 0
+
+if __name__=='__main__':
+    sys.exit(main())

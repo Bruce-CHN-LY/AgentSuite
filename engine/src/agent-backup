@@ -1,0 +1,166 @@
+#!@PYTHON@ -I
+"""Local private snapshot and offline recovery. Never replaces a live database."""
+from contextlib import ExitStack,closing
+from pathlib import Path
+import argparse,datetime,fcntl,hashlib,json,os,re,shutil,sqlite3,sys,tempfile
+os.umask(0o077)
+HOME=Path('@BASE@')
+LIB=HOME/'app/lib'
+sys.path.insert(0,str(LIB))
+sys.dont_write_bytecode=True
+from memory import Memory,DEFAULT_ROOT,sha,encode
+ROOT=HOME/'system'
+STORE=HOME/'backups'
+DBS=['database/agents.db','governance/reviews.db']
+ACTIVE="('queued','running','deciding','human','help','consult')"
+
+def require(condition,message):
+    if not condition: raise ValueError(message)
+
+def safe(path):
+    require(not any(x.is_symlink() for x in [path,*path.parents]),'SYMLINK')
+    return path
+
+def private(path):
+    safe(path).mkdir(mode=0o700,exist_ok=True)
+    require(path.stat().st_uid==os.getuid() and not path.stat().st_mode&0o077,'PRIVATE_DIRECTORY_REQUIRED')
+    return path
+
+def files(root):
+    for p in root.rglob('*'):
+        safe(p)
+        if not p.is_dir():
+            require(p.is_file() and p.stat().st_nlink==1,'UNSAFE_FILE')
+            yield p
+
+def dig(p):
+    with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+
+def config():
+    yield from files(HOME/'app')
+
+def connect(p,mode='ro'):
+    con=sqlite3.connect(safe(p).as_uri()+'?mode='+mode,uri=True,timeout=8)
+    con.execute('PRAGMA trusted_schema=OFF')
+    return con
+
+def snapshot(dst):
+    mem=Memory(DEFAULT_ROOT)
+    with ExitStack() as stack:
+        lock=stack.enter_context(safe(ROOT/'dispatch/dispatch.lock').open('rb'))
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        stack.enter_context(mem.locked(write=False))
+        manifest=mem.gate()['files']
+        for name in DBS:
+            db=stack.enter_context(closing(connect(ROOT/name,'rw')))
+            db.execute('BEGIN IMMEDIATE')
+        for name in DBS:
+            target=dst/'system'/name
+            target.parent.mkdir(parents=True,exist_ok=True)
+            with closing(connect(ROOT/name)) as source,closing(connect(target,'rwc')) as out:
+                source.backup(out)
+                if name==DBS[1] and out.execute("SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone():
+                    out.execute("DELETE FROM meta WHERE k='_ticket'")
+                    out.commit()
+        paths=[mem.path(k) for k in manifest]
+        paths.extend(mem.control/k for k in ('manifest.json','archive-sources.json','lock'))
+        for part in ('history','events'):paths.extend(files(mem.control/part))
+        for p in paths:
+            to=dst/'vault'/p.relative_to(mem.root)
+            to.parent.mkdir(exist_ok=True,parents=True)
+            shutil.copyfile(safe(p),to)
+        for part in ('dispatch/results','artifacts'):
+            if not safe(ROOT/part).exists():continue
+            for p in files(ROOT/part):
+                if not re.fullmatch('[a-f0-9]{32}\\.md|[a-f0-9]{64}',p.name): continue
+                to=dst/'system'/p.relative_to(ROOT)
+                to.parent.mkdir(exist_ok=True,parents=True)
+                shutil.copyfile(p,to)
+        modes={}
+        for p in config():
+            to=dst/'config'/p.relative_to(HOME)
+            to.parent.mkdir(exist_ok=True,parents=True)
+            shutil.copyfile(safe(p),to)
+            modes[str(to.relative_to(dst))]=p.stat().st_mode&0o777
+        require(mem.gate()['files']==manifest,'SOURCE_CHANGED')
+    index={str(p.relative_to(dst)):dig(p) for p in files(dst)}
+    (dst/'snapshot.json').write_bytes(encode(dict(format=1,created=datetime.datetime.now(datetime.timezone.utc).isoformat(),files=index,original_modes=modes)))
+
+def verify(root):
+    meta=json.loads(safe(root/'snapshot.json').read_bytes())
+    require(meta['format']==1 and meta['files']=={str(p.relative_to(root)):dig(p) for p in files(root) if p!=root/'snapshot.json'},'SNAPSHOT_CHANGED')
+    m=Memory(root/'vault')
+    with m.locked(False):
+        registered=m.gate()['files']
+        title=m.read('项目/workspace/状态.md',checked_files=registered)['text']
+        require(bool(title.strip()),'SAMPLE_READ')
+        if hasattr(__import__('memory'),'scoped'):
+            require(m.search(title.strip().split()[0],3,'workspace')['results'],'SAMPLE_SEARCH')
+    history=list(files(m.control/'history'))
+    for p in history: require(dig(p)==p.stem,'HISTORY_DIGEST')
+    events=list(files(m.control/'events'))
+    for p in events:json.loads(p.read_bytes())
+    counts=dict(cards=len(registered),history=len(history),receipts=len(events),files=len(meta['files']))
+    for name in DBS:
+        with closing(connect(root/'system'/name)) as db:
+            require(db.execute('pragma integrity_check').fetchall()==[('ok',)] and not db.execute('pragma foreign_key_check').fetchall(),'DB_CHECK')
+            for table in (['tasks','edges','events','roles','dispatch_jobs'] if name==DBS[0] else ['drafts','reports']):
+                counts[table]=db.execute('SELECT count(*) FROM '+table).fetchone()[0]
+            if name==DBS[0]:
+                for path,note in db.execute("SELECT artifact,evidence FROM tasks WHERE state IN ('done','review')"):
+                    if path.startswith(str(ROOT/'dispatch/results')+'/'):
+                        path=Path(path)
+                        require(path.parent==ROOT/'dispatch/results' and dig(root/'system/dispatch/results'/path.name) in note,'ARTIFACT_DRIFT')
+                for (record,) in db.execute("SELECT detail FROM events WHERE action='artifact_bound'"):
+                    b=json.loads(record)
+                    if b['kind']=='file':
+                        require(re.fullmatch('[a-f0-9]{64}',b['digest']) and dig(root/'system/artifacts'/b['digest'])==b['digest'],'ARTIFACT_HASH')
+    return counts
+
+def restore(source,target):
+    verify(source)
+    require(not target.exists() and not target.is_symlink(),'NO_OVERWRITE')
+    shutil.copytree(source,target)
+    stats=verify(target)
+    dbpath=target/'system'/DBS[0]
+    with closing(connect(dbpath,'rw')) as db,db:
+        db.execute('UPDATE dispatch_settings SET paused=1')
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='leases'").fetchone():
+            db.execute("UPDATE leases SET released=datetime('now'),reason='offline recovery' WHERE released IS NULL")
+        db.execute("UPDATE dispatch_jobs SET state='cancelled',run_id=NULL,deadline=NULL,note='offline recovery' WHERE state IN "+ACTIVE)
+        db.execute("UPDATE dispatch_runs SET outcome='recovered',ended=unixepoch() WHERE ended IS NULL")
+        require(db.execute('SELECT paused FROM dispatch_settings').fetchone()==(1,) and db.execute('SELECT count(*) FROM dispatch_jobs WHERE state IN '+ACTIVE).fetchone()==(0,),'AUTH_NOT_REVOKED')
+        require(db.execute('pragma integrity_check').fetchone()==('ok',),'RESTORE_DB')
+    with closing(connect(target/'system'/DBS[1],'rw')) as reviews,reviews:
+        if reviews.execute("SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone():
+            reviews.execute("DELETE FROM meta WHERE k='_ticket'")
+    (target/'OFFLINE.json').write_bytes(encode(dict(paused=True,active=0,recovered_db=dig(dbpath),manual_review_required=True)))
+    return dict(**stats,paused=True,active=0)
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action',choices=['create','verify','drill','restore'])
+    parser.add_argument('name')
+    a=parser.parse_args()
+    require(re.fullmatch('[A-Za-z0-9_-]{1,72}',a.name),'INVALID_NAME')
+    root=safe(private(STORE)/a.name)
+    if a.action=='create':
+        require(not root.exists(),'NO_OVERWRITE')
+        with tempfile.TemporaryDirectory(dir=STORE) as d:
+            temp=Path(d)/'build'
+            snapshot(temp)
+            stats=verify(temp)
+            temp.rename(root)
+    elif a.action=='verify':stats=verify(root)
+    elif a.action=='drill':
+        with tempfile.TemporaryDirectory(dir=STORE) as d:stats=restore(root,Path(d)/'offline')
+    else:
+        target=STORE/('restored-'+a.name)
+        stats=restore(root,target)
+        root=target
+    print(json.dumps(dict(ok=True,path=str(root),action=a.action,**stats)))
+if __name__=='__main__':
+    try: main()
+    except (OSError,sqlite3.Error,ValueError,KeyError,TypeError,IndexError) as e:
+        print(json.dumps(dict(ok=False,error=str(e)[:200])))
+        sys.exit(2)

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+base="@BASE@/app/lib"
+python="@PYTHON@"
+case "${1-}" in
+  recall|list) exec /usr/bin/sandbox-exec -f "$base/semantic.sb" "$python" -B -E -S "$base/experience.py" "$@" ;;
+  *) exec "$python" -B -E -S "$base/experience.py" "$@" ;;
+esac

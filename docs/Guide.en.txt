@@ -1,0 +1,22 @@
+AgentSuite Community  ·  Quick guide
+
+First run
+
+1. Put the app in a stable location before creating a library in 资料库. The starter project is workspace. If you move the app, rebuild the tools from 客户端接入.
+2. Open 项目记忆, choose workspace and select 读取摘要. The four cards cover status, tasks, decisions and risks. Follow truncated excerpts back to the source before relying on them.
+3. In 协作控制台, create a fictional task and choose different roles for execution and review. A role defines permissions and responsibilities. Creating a task starts no model.
+4. 运行完整验收 uses a disposable library for writes, search, task messages and retrospective drafts. An unconnected Codex installation will show a pending integration check.
+
+Connecting Codex
+
+For a local trial, use 在访达显示工作目录 to reveal the library's Workspace folder and open it in Codex. To connect across projects, check the library, tool directory and effective instructions file under 客户端接入. Choose 一键接入 Codex to back up and update the global rules. Start a fresh session and ask Codex to report the memory location and project ID without writing anything. Project rules and client permissions may affect the result. Switching libraries leaves global rules unchanged. Use 解除接入 in the same configuration directory to undo a managed connection.
+
+Models and services
+
+The optional background job generates local retrospective drafts every 15 minutes. Disable it for each library before uninstalling. Vector search requires Ollama and a matching local qwen3-embedding:0.6b model. Keyword search works independently. Before enabling external inference or dispatch, check the selected data, provider and cost.
+
+Moving a library
+
+Stop editing and dispatch first. Use 备份与迁移 to export with a unique long passphrase. Archives can include personal notes, project text, versions, tasks and deliverables. Keep the passphrase separately. Never commit an archive. Import only your own trusted files. Import creates a new library with dispatch paused. Check tasks, decisions, artifacts and references to external paths. Move external projects, accounts, models and dependencies separately. Recreate client grants on the destination.
+
+The migration archive is encrypted. The local library and rule backups rely on filesystem permissions. If integrity checks fail, preserve the originals and check permissions and versions before restoring. Use synthetic examples in public reports.

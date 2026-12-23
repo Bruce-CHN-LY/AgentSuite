@@ -1,0 +1,6 @@
+#!/bin/sh
+if [ "${1-}" = semantic ]; then
+    shift
+    exec /usr/bin/sandbox-exec -f "@BASE@/app/lib/semantic.sb" "@PYTHON@" -B -E -S "@BASE@/app/lib/semantic.py" "$@"
+fi
+exec /usr/bin/sandbox-exec -f "@BASE@/app/lib/core.sb" "@PYTHON@" -B -E -S "@BASE@/app/lib/memory.py" "$@"

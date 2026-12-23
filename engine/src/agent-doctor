@@ -1,0 +1,34 @@
+#!@PYTHON@ -I
+"""Check dependencies without writing data or starting a service."""
+import json,sys,os,sqlite3,shutil,platform,subprocess
+from pathlib import Path
+sys.dont_write_bytecode=True
+BIN=Path(__file__).resolve().parent
+LIB=Path('@BASE@/app/lib')
+ROOT=Path('@BASE@/system')
+sys.path.insert(0,str(LIB))
+checks=[]
+def test(name,ok,note):
+    checks.append(dict(name=name,ok=bool(ok),impact='' if ok else note))
+test('Python',sys.version_info>=(3,11),'需要 Python 3.11 以上')
+test('SQLite',sqlite3.sqlite_version_info>=(3,24,0),'无法使用角色与协作库')
+test('sandbox',Path('/usr/bin/sandbox-exec').is_file(),'缺少保护，停止使用记忆入口')
+for name,args in [('agent-team',['status']),('agent-memory',['check'])]:
+    try:
+        p=subprocess.run([BIN/name,*args],capture_output=True,timeout=30)
+        out=json.loads(p.stdout)
+        ok=p.returncode==0 and (out.get('integrity')=='ok' if name=='agent-team' else out.get('result')=='SOURCE_READ_PASS')
+    except Exception:ok=False
+    test(name,ok,'核对入口、数据与外层权限，不要重建覆盖旧库')
+essential=all(c['ok'] for c in checks)
+import semantic
+test('MCP',(LIB/'mcp_bridge.py').exists() and os.access(BIN/'agent-mcp',os.X_OK),'跨客户端读取不可用')
+test('uv',shutil.which('uv'),'可选的 Python 环境管理器未发现')
+test('semantic',Path('@BASE@/app/semantic.on').is_file(),'语义层未启用，按关键词检索')
+test('Ollama',os.access(semantic.OLLAMA,os.X_OK),'仅使用限定的关键词检索')
+test('embedding',semantic.MODEL_MANIFEST.is_file() and semantic.sha(semantic.MODEL_MANIFEST.read_bytes())==semantic.MODEL_DIGEST,'缺少或版本不符，使用关键词；版本不符需核对来源')
+test('Codex CLI',os.access('@CODEX@',os.X_OK),'不能自动执行，手工任务不受影响')
+test('dispatch',(BIN/'agent-dispatch').is_file(),'未安装自动派工层，手动协作仍可用')
+test('desktop',(BIN/'agent-console').is_file(),'未安装控制台，可用命令行')
+print(json.dumps(dict(core_ok=essential,platform=platform.system(),python=sys.executable,root=str(ROOT),checks=checks),ensure_ascii=False,indent=2))
+sys.exit(0 if essential else 2)
