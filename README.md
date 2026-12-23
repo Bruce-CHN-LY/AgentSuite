@@ -25,11 +25,12 @@ From the repository root, run
 
 ```sh
 uv python install 3.11.14
-./build.sh
-./test.sh
+./build.sh --keep-app
 ```
 
-The first command may download Python. The build locates the managed runtime offline and creates an ad hoc signed `build/AgentSuite.app`. If you already have a compatible standalone CPython 3.11 installation, set `AGENTSUITE_PYTHON` to its root directory containing `bin/python3.11` and `lib/libpython3.11.dylib`. Move an older build aside before rebuilding.
+The first command may download Python. The build locates the managed runtime offline. If you already have a compatible standalone CPython 3.11 installation, set `AGENTSUITE_PYTHON` to its root directory containing `bin/python3.11` and `lib/libpython3.11.dylib`.
+
+For routine development, run either `./test.sh` or `./build.sh`. Each builds and tests in a fresh temporary directory and removes that app and compiler cache on success, failure or a handled interruption. Only `./build.sh --keep-app` saves the ad hoc signed app to `build/AgentSuite.app` after tests and signature verification pass. It refuses to overwrite an existing app.
 
 Copy the app to a stable local location before creating any library. Do not replace an unrelated installation. This is a source release with no notarized installer. The memory commands require the macOS sandbox utility. If the environment check fails, stop and investigate before connecting an existing library.
 

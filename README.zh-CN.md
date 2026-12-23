@@ -25,11 +25,12 @@
 
 ```sh
 uv python install 3.11.14
-./build.sh
-./test.sh
+./build.sh --keep-app
 ```
 
-第一条命令可能联网下载 Python。构建脚本在本机查找已安装的运行环境，生成本地临时签名的 `build/AgentSuite.app`。如果已有兼容的独立 CPython 3.11，可将 `AGENTSUITE_PYTHON` 指向包含 `bin/python3.11` 和 `lib/libpython3.11.dylib` 的根目录。再次构建前请先移走上次生成的应用。
+第一条命令可能联网下载 Python。构建脚本在本机查找已安装的运行环境。如果已有兼容的独立 CPython 3.11，可将 `AGENTSUITE_PYTHON` 指向包含 `bin/python3.11` 和 `lib/libpython3.11.dylib` 的根目录。
+
+日常开发运行 `./test.sh` 或 `./build.sh` 即可。两者都会在独立临时目录中编译并测试，完成、出错或收到常规中断信号后自动清理本次应用和编译缓存。只有加上 `--keep-app` 才会在测试和签名校验通过后保留 `build/AgentSuite.app`。脚本不会覆盖已有应用。
 
 先把应用复制到固定目录，再创建资料库。请保留已有的其他安装。本次发布提供源码，未提供经过 Apple 公证的安装包。记忆命令依赖 macOS 沙箱工具。环境检查失败时，请先核对系统依赖和权限。
 
