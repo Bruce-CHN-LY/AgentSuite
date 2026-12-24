@@ -125,14 +125,112 @@ def run(root,answers=None):
                 arms=stats,details=trials)
     return samples,report
 
+def stress(root, projects, records, months):
+    """Exercise real catalogue lookups across independent synthetic project histories."""
+    from datetime import date
+    from math import ceil
+    if not (2 <= projects <= 20 and 100 <= records <= 1500 and 2 <= months <= 12):
+        raise ValueError('STRESS_LIMITS')
+    started = time.monotonic()
+    docs = {}
+    dates = [date(2025, i+1, 1).isoformat() for i in range(months)]
+    for p in range(projects):
+        folder = f'项目/lab-{p}/'
+        docs[folder+'状态.md'] = 'fiction'
+        rows = []
+        def add(key, value, start=dates[0], replaces=(), until=None, draft=False):
+            ident = f'P{p}R{len(rows)}'
+            name = folder + f'记录{len(rows)//50}.md'
+            body = start + (' 建议 ' if draft else ' 已确认 ') + key + '=' + value
+            docs[name] = docs.get(name, '') + body + '\n'
+            rows.append(dict(id=ident, key=key, value=value, unit='', source=name, quote=body,
+                             kind='proposal' if draft else 'confirmed', authority='演练组',
+                             recorded=start+'T00:00:00+00:00', until=until,
+                             replaces=list(replaces), **{'from':start}))
+            return ident
+        previous = []
+        for i, when in enumerate(dates):
+            previous = [add('装配进度', f'批{p}第{i}步', when, previous)]
+        add('测量仪保修期限', f'{p+1}年')
+        add('工位负责人', '甲')
+        add('工位负责人', '乙')
+        add('调拨状态', '冻结', until=dates[-1])
+        add('备用费用', '九元', draft=True)
+        add('路标颜色', '蓝色')
+        add('路标色彩', '紫色')
+        add(f'分区{p}口令', f'虚构编号{p}')
+        while len(rows) < records:
+            i = len(rows)
+            add(f'工位{i:04d}检查进度', f'批{p}序号{i}')
+        hashes = {n:memory.sha(body.encode()) for n,body in docs.items() if n.startswith(folder)}
+        for row in rows:
+            row['sha256'] = hashes[row['source']]
+        docs[folder+'事实台账.md'] = facts.format_ledger(rows)
+    fixture(root, docs)
+    elapsed, failures, counts = [], [], Counter()
+    for p in range(projects):
+        project = f'lab-{p}'
+        def run_case(category, question, expected=None, at=dates[-1], reason=None):
+            start = time.perf_counter()
+            # Reopen for each turn so a stale in-process object cannot pass the test.
+            with memory.Memory(root).locked(False):
+                result = facts.Ledger(memory.Memory(root), project).ask(question, today=at)
+            elapsed.append((time.perf_counter()-start)*1000)
+            counts[category] += 1
+            refs = result['candidates'] + [e for a in result['answers'] for e in a['evidence']]
+            leak = any(not e['id'].startswith(f'P{p}R') for e in refs)
+            if leak:
+                counts['scope_leaks'] += 1
+            if reason:
+                valid = (result['result']=='review' and not result['answers']
+                         and result['reason']==reason and result['clarification']['question'])
+            else:
+                valid = (result['result']=='confirmed' and result['at']==at
+                         and [a['value'] for a in result['answers']]==[expected]
+                         and all(a['evidence'] for a in result['answers']))
+            if not valid or leak:
+                failures.append(dict(project=project,case=category,at=at,reason=result['reason']))
+            return result
+        for i, when in enumerate(dates):
+            run_case('monthly', '装配进度', f'批{p}第{i}步', when)
+        run_case('semantic', '测量仪能保修几年？', f'{p+1}年')
+        run_case('conflict', '工位负责人', reason='conflict')
+        run_case('expired', '调拨状态', reason='unknown')
+        run_case('proposal', '备用费用', reason='unknown')
+        run_case('isolation', f'分区{(p+1)%projects}口令', reason='insufficient_match')
+        turn = run_case('clarify', '路标刷成什么颜色？', reason='ambiguous_fields')
+        if '路标颜色' in (turn['clarification'] or {}).get('fields', []):
+            run_case('follow_up', '路标颜色', '蓝色')
+        else:
+            failures.append(dict(project=project,case='missing_choice'))
+        run_case('tail', f'工位{records-1:04d}检查进度', f'批{p}序号{records-1}')
+    elapsed.sort()
+    return dict(engine='offline synthetic stress', model_calls=0, projects=projects,
+                records=projects*records, months=months, queries=len(elapsed), cases=counts,
+                scope_leaks=counts['scope_leaks'], passed=not failures, failures=failures,
+                p50_ms=round(elapsed[ceil(len(elapsed)*.50)-1],2),
+                p95_ms=round(elapsed[ceil(len(elapsed)*.95)-1],2),
+                seconds=round(time.monotonic()-started,2))
+
 def main():
     os.umask(0o077)
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--export',action='store_true')
     parser.add_argument('--answers',type=Path)
     parser.add_argument('--details',action='store_true')
+    parser.add_argument('--stress',action='store_true',help='Use disposable multi-project histories')
+    parser.add_argument('--projects',type=int,default=10)
+    parser.add_argument('--records',type=int,default=1000,help='Records per project')
+    parser.add_argument('--months',type=int,default=6)
     a=parser.parse_args()
     try:
+        if a.stress:
+            if a.answers or a.export or a.details:
+                raise ValueError('STRESS_ONLY')
+            with tempfile.TemporaryDirectory() as d:
+                report=stress(Path(d).resolve(),a.projects,a.records,a.months)
+            print(json.dumps(report,ensure_ascii=False,indent=2))
+            return int(not report['passed'])
         raw=json.loads(a.answers.read_bytes()) if a.answers else None
         with tempfile.TemporaryDirectory() as d:
             samples,report=run(Path(d).resolve(),raw)

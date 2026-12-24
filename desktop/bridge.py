@@ -12,7 +12,7 @@ HOME=Path.home().resolve()
 BASE=HOME/'Library/Application Support/AgentSuite Community'
 DBPATHS=('database/agents.db','governance/reviews.db')
 TABLES=(('roles','profiles','tasks','edges','events','messages','requests','leases','dispatch_settings','dispatch_jobs','dispatch_runs'),('drafts','reports'))
-VERSION='18.0.0'
+VERSION='24.0.0'
 MAX=512*1024**2
 sha=lambda b:hashlib.sha256(b).hexdigest()
 def check(v,n):
@@ -58,7 +58,7 @@ def layout(k):
     return v,s,b,c
 def config(k):
     v,s,b,c=layout(k)
-    check(json.loads(read(v.parent/'library.json'))['version'] in ('15.0.0',VERSION),'资料版本不兼容')
+    check(json.loads(read(v.parent/'library.json'))['version'] in ('15.0.0','18.0.0',VERSION),'资料版本不兼容')
     return v,s,b,c
 def doctor(k):
     v,s,b,c=config(k)

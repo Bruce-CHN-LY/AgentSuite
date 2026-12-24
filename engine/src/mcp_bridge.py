@@ -42,7 +42,7 @@ def auth(client):
 def schema(name,fields,required,desc):
     return dict(name=name,description=desc,inputSchema=dict(type='object',properties={k:dict(type=v) for k,v in fields.items()},required=required,additionalProperties=False),annotations=dict(readOnlyHint=True,destructiveHint=False,openWorldHint=False))
 TOOLS=[schema('project_brief',{},[],'授权项目四张活卡摘要和当前版本。'),
-       schema('project_search',{'query':'string','limit':'integer'},['query'],'只在授权项目内按关键词检索。'),
+       schema('project_search',{'query':'string','limit':'integer'},['query'],'只在授权项目内用本地 BM25 检索候选。候选须核对原文，不能直接当作结论。'),
        schema('read_version',{'path':'string','sha256':'string','start':'integer','limit':'integer'},['path','sha256'],'凭检索返回的相对路径与版本读取，来源变化后请重新检索。')]
 def call(client,name,a):
     g=auth(client)

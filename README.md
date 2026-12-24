@@ -6,6 +6,14 @@
 
 A new session should be able to answer “What did we decide, and where is the evidence?” Start with four short cards for **status, tasks, decisions and risks**. Retrieve the relevant passage, check its version and keep the answer open if the record is incomplete. This workflow can help surface stale or missing context. It cannot guarantee a correct model answer.
 
+## 24.0 evidence checks and stress testing
+
+In the connected library's tools directory, run `agent-memory ask "测量仪能保修几年？" --project workspace`. Local Chinese relation patterns cover questions about warranty, responsibility, fees and capacity without a model download. For a confirmed answer, `high` denotes a direct field match and `medium` a verified paraphrase or relation match. Neither is a probability.
+
+A `review` returns `low` and a prompt in `clarification.question`. Ask for the missing detail and query the complete field name again. Add `--at YYYY-MM-DD` for historical lookups. Selecting a field cannot resolve a conflict or renew expired evidence. If no ledger exists, `sources` only suggests notes within the requested project.
+
+Run `agent-eval --stress` to simulate six months across ten projects with 1,000 records each. Options include `--projects` (2–20), `--records` (100–1,500 per project) and `--months` (2–12). The report includes scope leaks, failed checks and median and 95th percentile latency. It uses disposable data without opening the live library, calling a model or scheduling jobs. The results measure rule behavior under synthetic load.
+
 ## What you can do
 
 | Goal | How it works |

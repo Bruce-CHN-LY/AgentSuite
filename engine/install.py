@@ -48,7 +48,7 @@ def build(root,dest,layers):
     if 'semantic' in layers:(dest/'semantic.on').touch()
     if 'desktop' in layers:
         shutil.copyfile(HERE/'platforms_local.py',dest/'console/platforms_local.py')
-    (dest/'release.json').write_text(json.dumps(dict(version='18.0.0',layers=sorted(layers),python=sys.executable),indent=2))
+    (dest/'release.json').write_text(json.dumps(dict(version='24.0.0',layers=sorted(layers),python=sys.executable),indent=2))
 def seed(root):
     v=root/'vault'
     if v.exists():

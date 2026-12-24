@@ -41,6 +41,7 @@ def section(b,k):
 ## AgentSuite 本地记忆与协作
 当前记忆库为 `{v}`。下述命令均用 `{tools}` 内的完整路径，路径含空格时加双引号。先确认当前工作区与项目代号的映射，不明确时询问，勿默认套用其他项目。项目专属规则另有指定时先核对，避免向多个库写入。
 - 用户要求接手或核对历史时先运行 "{tools}/agent-memory" check，失败则停止依赖记忆。按需运行 agent-memory brief --project 代号 读取状态、任务、决策和风险。只按当前问题用 agent-memory search 或 semantic 检索，核对来源、版本和遗漏，证据不足时说明。不加载全库或无关个人记录。
+- 核对结构化事实时用 agent-memory ask "完整问题" --project 代号，历史日期可加 --at YYYY-MM-DD。仅引用 confirmed 的 answers，遇到 review 先核对字段、原文与日期。仍有歧义时依 clarification.question 向用户追问，确认后用完整字段和日期重新查询。候选和置信等级都不能单独作为结论。
 - 明确委托新阶段时按需用 agent-experience recall "通用关键词" --project 代号 --limit 3 检索脱敏经验。只复用适用且验证过的内容。
 - 明确要求交接或更新时核对当前版本，用 agent-memory write 和 --expected 摘要更新活卡、专题索引及交接单，核实回执。不直接改治理文件。只读或教学问题不写入。
 - 受托协作才用 agent-team，按项目和角色核对权限。agent-console 处理本地复盘，草稿不自动变为经验。自动派工、启动子 Agent 或调用模型须当次明确授权。

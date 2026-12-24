@@ -20,3 +20,19 @@ Moving a library
 Stop editing and dispatch first. Use 备份与迁移 to export with a unique long passphrase. Archives can include personal notes, project text, versions, tasks and deliverables. Keep the passphrase separately. Never commit an archive. Import only your own trusted files. Import creates a new library with dispatch paused. Check tasks, decisions, artifacts and references to external paths. Move external projects, accounts, models and dependencies separately. Recreate client grants on the destination.
 
 The migration archive is encrypted. The local library and rule backups rely on filesystem permissions. If integrity checks fail, preserve the originals and check permissions and versions before restoring. Use synthetic examples in public reports.
+
+Search and fact checks
+
+Use this library's agent-memory search "question" --project workspace to find source lines. Offline ranking uses BM25, Chinese character pairs and a small Chinese phrase dictionary. No extra model or database is required. Add --literal for the original substring ranking. Hits may be partial or outdated. History stays out unless explicitly requested.
+
+With a registered fact ledger, use agent-memory ask "question" --project workspace. Add --at YYYY-MM-DD for a historical date. For a pair of fields, include both names and 两项. Cite answers and their source versions only for a confirmed result. A review result calls for checking the field, date or evidence. Plain notes remain searchable without a ledger. The dictionary covers a limited range of paraphrases.
+
+Spoken queries can suggest related records. Check the subject and field before quoting a result. For 昨天 and 前天, the local calendar resolves the effective progress, status or outstanding tasks. For events or ambiguous periods, check a dated record and specify the date.
+
+24.0 evidence checks and stress testing
+
+In the connected library's tools directory, run agent-memory ask "测量仪能保修几年？" --project workspace. Local Chinese relation patterns cover questions about warranty, responsibility, fees and capacity without a model download. For a confirmed answer, high denotes a direct field match and medium a verified paraphrase or relation match. Neither is a probability.
+
+A review returns low and a prompt in clarification.question. Ask for the missing detail and query the complete field name again. Add --at YYYY-MM-DD for historical lookups. Selecting a field cannot resolve a conflict or renew expired evidence. If no ledger exists, sources only suggests notes within the requested project.
+
+Run agent-eval --stress to simulate six months across ten projects with 1,000 records each. Options include --projects (2–20), --records (100–1,500 per project) and --months (2–12). The report includes scope leaks, failed checks and median and 95th percentile latency. It uses disposable data without opening the live library, calling a model or scheduling jobs. The results measure rule behavior under synthetic load.

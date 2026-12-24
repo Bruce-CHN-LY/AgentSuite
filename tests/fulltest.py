@@ -81,6 +81,104 @@ with tempfile.TemporaryDirectory(dir='/private/tmp') as folder:
     ok('unsafe archive rollback')
     assert json.loads(b.execute(bin2,'agent-eval'))['arms']['auto']['correct']==30
     ok('30/30 offline regression')
+    # Exercise the packaged code against an independent synthetic library.
+    import benchmark, facts, semantic
+    from unittest.mock import patch
+    vault = p/'checks'
+    mem, questions = benchmark.corpus(vault)
+    ledger = facts.Ledger(mem, 'demo')
+    for question in questions:
+        response = ledger.ask(question['question'])
+        if question['value'] is None:
+            assert response['result'] == 'review' and not response['answers']
+        else:
+            assert response['result'] == 'confirmed'
+            assert response['answers'][0]['value'] == question['value']
+    assert ledger.ask('样机01外形颜色')['result'] == 'review'
+    assert ledger.ask('样机01串口波特率和未登记字段两项')['result'] == 'review'
+    assert ledger.ask('样机01串口波特率与样机02采样频率两项')['result'] == 'confirmed'
+    assert ledger.ask('样机01串口波特率 2026-03-01', '2026-05-01')['result'] == 'review'
+    assert ledger.ask('样机01串口波特率 昨天')['result'] == 'review'
+    assert not facts.Ledger(mem, 'other').ask('样机26串口波特率')['answers']
+    # Spoken queries may retrieve a plausible record without permission to quote it.
+    import ranking
+    for phrase, field in [
+        ('西区多久浇一次水', '西区浇水频率'),
+        ('表演安排在哪一天', '表演日期'),
+        ('会所早上几点开门', '会所开放时间'),
+        ('快线最晚一班车几点发车', '快线末班车发车时间'),
+        ('终端充满电得等多久', '终端充电时长'),
+    ]:
+        assert ranking.field_match(phrase, field) == 'phrase'
+    assert not ranking.field_match('北区多久浇一次水', '西区浇水频率')
+    assert not ranking.field_match('会所早上几点开门', '会所关闭时间')
+    docs, events = {}, []
+    def event(key, value, start, replaces=()):
+        ident = 'R' + str(len(events))
+        name = '项目/demo/' + ident + '.md'
+        body = start + ' 已确认 ' + key + '=' + value
+        docs[name] = body
+        events.append(dict(id=ident, source=name, quote=body, key=key, value=value,
+            unit='', kind='confirmed', authority='演练组', until=None, replaces=list(replaces),
+            recorded=start+'T00:00:00+00:00', sha256=hashlib.sha256(body.encode()).hexdigest(),
+            **{'from': start}))
+    event('公园改造进度', '勘测', '2024-02-28')
+    event('公园改造进度', '铺路', '2024-03-01', ['R0'])
+    event('公园建设进度', '完工', '2024-02-01')
+    event('接待处退订规则', '提前一日', '2024-02-01')
+    event('礼堂核载人数', '三十人', '2024-02-01')
+    event('门厅负责人', '甲', '2024-02-01')
+    event('储物柜材质', '钢', '2024-02-01')
+    docs['项目/demo/事实台账.md'] = facts.format_ledger(events)
+    trial = facts.Ledger(benchmark.fixture(p/'dates',docs), 'demo')
+    def check_day(q):
+        return trial.ask(q, today='2024-03-01')
+    past = check_day('昨天公园改造做到哪了')
+    assert past['at']=='2024-02-29' and past['answers'][0]['value']=='勘测'
+    assert check_day('今天公园改造进度')['answers'][0]['value']=='铺路'
+    for query in ['昨天公园改造进度为什么停下了', '昨天公园改造进度 2024-03-01',
+                  '昨天和前天公园改造进度', '明天公园改造进度', '昨天上午公园改造进度',
+                  '公园工程做到哪了', '昨天公园改造进度与另一个字段两项']:
+        assert not check_day(query)['answers']
+    tentative = check_day('取消预订会扣费吗')
+    assert tentative['candidates'] and not tentative['answers']
+    assert tentative['confidence']=='low' and tentative['clarification']['question']
+    assert check_day('礼堂核载人数')['confidence']=='high'
+    for question, value in [('礼堂最多能坐多少人？','三十人'), ('储物柜是拿什么做的？','钢')]:
+        result = check_day(question)
+        assert result['confidence']=='medium' and result['clarification'] is None
+        assert result['answers'][0]['value']==value and result['answers'][0]['evidence']
+    assert not check_day('东门厅这边归谁管？')['answers']
+    assert not check_day('礼堂最多能坐多少人和缺少的两项')['answers']
+    assert check_day('公园工程做到哪了')['clarification']['fields']==['公园改造进度','公园建设进度']
+    assert check_day('公园建设进度')['answers'][0]['value']=='完工'
+    smoke = json.loads(b.execute(bin2,'agent-eval','--stress','--projects','2','--records','100'))
+    assert smoke['passed'] and smoke['scope_leaks']==0 and smoke['queries']==28
+    ok('spoken fields, retrieval hints, ambiguous work streams and relative dates')
+    note = benchmark.fixture(p/'lexical', {
+        '项目/demo/test.md': '北区维护负责人是值班主管',
+        '项目/other/test.md': '北区维护负责人是另一组',
+    })
+    phrase = '北区维护归谁管'
+    probe = facts.Ledger(note, 'demo').ask(phrase)
+    assert probe['reason']=='no_ledger' and not probe['answers']
+    assert [r['path'] for r in probe['sources']]==['项目/demo/test.md']
+    assert not note.search(phrase, 3, 'demo', literal=True)['results']
+    with patch.object(semantic, 'runner', side_effect=OSError('offline')):
+        fallback = semantic.search(note, phrase, 3, False, 'demo')
+    assert fallback['fallback'].startswith('VECTOR_UNAVAILABLE')
+    assert [x['path'] for x in fallback['results']] == ['项目/demo/test.md']
+    assert json.loads(b.execute(bin2,'agent-memory','ask',phrase,'--project','workspace'))['result']=='review'
+    assert json.loads(b.execute(bin2,'agent-memory','search','试验','--literal','--project','workspace'))['results']
+    (vault/'项目/demo/Q01A.md').write_text('unregistered change')
+    try:
+        ledger.ask('样机01串口波特率')
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('changed evidence accepted')
+    ok('offline ranking, scope, dates, refusal and citation checks')
+
     cmd=[sys.executable,'-I','-B','-c',f"""import sys,pathlib;sys.path.insert(0,{str(res)!r});import bridge as b;b.BASE=pathlib.Path({str(b.BASE)!r});b.serve({restored['selected']!r})"""]
     proc=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE)
     try:

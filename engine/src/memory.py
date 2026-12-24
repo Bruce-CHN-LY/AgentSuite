@@ -213,25 +213,39 @@ class Memory:
         self.finish(tx, manifest)
         return {'result': 'RECOVERED', 'event': tx['event']}
 
-    def search(self, query, limit, project, history=False):
-        files=scoped(self.gate()['files'],project,history)
-        terms = query.casefold().split()
-        if not terms:
-            raise ValueError('EMPTY_QUERY')
-        results = []
-        for name in files:
-            lines=self.read(name,limit=MAX_FILE,checked_files=files)['text'].splitlines()
-            for number, line in enumerate(lines, 1):
+    def search(self, query, limit, project, history=False, literal=False):
+        import ranking
+        files = scoped(self.gate()['files'], project, history)
+        if not query.strip() or len(query) > 500:
+            raise ValueError('INVALID_QUERY')
+
+        def documents():
+            for name in files:
+                doc = self.read(name, limit=MAX_FILE, checked_files=files)
+                for number, line in enumerate(doc['text'].splitlines(), 1):
+                    if not line.strip():
+                        continue
+                    yield line, None, dict(path=name, line=number, text=line[:350],
+                                           sha256=files[name], historical_evidence=not name.startswith('项目/'))
+
+        if literal:
+            terms = query.casefold().split()
+            hits = []
+            for line, _, meta in documents():
                 score = sum(term in line.casefold() for term in terms)
                 if score:
-                    results.append({'path': name, 'line': number, 'score': score,
-                                    'text': line[:350], 'sha256': files[name],
-                                    'historical_evidence':not name.startswith('项目/')})
-        if scoped(self.gate()['files'],project,history)!=files:
+                    hits.append(dict(meta, score=score))
+            hits.sort(key=lambda r: (-r['score'], r['path'], r['line']))
+            total, top = len(hits), hits[:limit]
+        else:
+            total, top = ranking.rank(query, documents(), limit)
+        if scoped(self.gate()['files'], project, history) != files:
             raise ValueError('SOURCE_CHANGED_DURING_SEARCH_RETRY')
-        results.sort(key=lambda row: (-row['score'], row['path'], row['line']))
-        return {'result': 'MATCHES' if results else 'NO_MATCHES', 'mode': 'local-keyword', 'project':project, 'history_included':history,
-                'total_matches': len(results), 'results': results[:limit]}
+        return dict(result='MATCHES' if top else 'NO_MATCHES',
+                    mode='local-keyword' if literal else 'local-bm25', project=project,
+                    history_included=history, total_matches=total, results=top,
+                    note='仅供定位原文。核实字段、版本和时间后再作答。')
+
 
 
 def archive_session(memory, session):
@@ -311,6 +325,7 @@ def main():
     p = subs.add_parser('search'); p.add_argument('query'); p.add_argument('--limit', type=int, default=3)
     p.add_argument('--project',required=True)
     p.add_argument('--history',action='store_true')
+    p.add_argument('--literal',action='store_true',help='Use the original substring ranking')
     import facts
     facts.options(subs)
     p = subs.add_parser('write'); p.add_argument('path'); p.add_argument('--input', required=True, type=Path); p.add_argument('--expected', required=True); p.add_argument('--task', required=True); p.add_argument('--evidence', required=True); p.add_argument('--event')
@@ -328,8 +343,8 @@ def main():
             if args.command == 'check': result = memory.check()
             elif args.command == 'brief': result = memory.brief(args.project)
             elif args.command == 'read': result = memory.read(args.path, args.start, args.limit)
-            elif args.command == 'search': result = memory.search(args.query,args.limit,args.project,args.history)
-            elif args.command in ('fact-add','fact','verify'): result=facts.execute(memory,args)
+            elif args.command == 'search': result = memory.search(args.query,args.limit,args.project,args.history,args.literal)
+            elif args.command in ('fact-add','fact','verify','ask'): result=facts.execute(memory,args)
             elif args.command == 'write':
                 if args.input.stat().st_size > MAX_FILE: raise ValueError('INPUT_TOO_LARGE')
                 result = memory.commit(args.path, args.input.read_bytes(), None if args.expected == 'absent' else args.expected, args.task, args.evidence, args.event)
