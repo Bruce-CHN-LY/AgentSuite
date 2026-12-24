@@ -1,23 +1,21 @@
-# Contributing · 参与贡献
+# Contributing
 
-Use a new branch and a synthetic library. Run `./test.sh` to build, test and clean up automatically. Describe the user-visible change, test steps and known limitations. Keep the two README files in sync.
+Use a new branch and a synthetic library. Run `./test.sh` to build, test and clean up automatically. Explain the change, how you tested it and any remaining limitations. Keep both README files and both guides in sync.
 
-Keep generated apps, runtime files, local instruction files, history, task databases, credentials, model files and logs out of commits. Review the staged diff before pushing. For migration changes, test success, refusal and rollback. Preserve the original library on failure.
+Keep shared features in the community source tree and machine-specific adapters outside the checkout. For migration changes, test successful imports, refusal of invalid data and rollback. A failure must preserve the original library.
 
-请用新分支和虚构资料库开发，运行 `./test.sh` 完成编译、测试和自动清理。说明用户可见的变化、测试步骤和限制。中英文介绍请同步更新。
+Exclude built apps, runtime files, local instructions, history, task databases, credentials, model files and logs. Ignore rules cannot remove sensitive text from tracked files or earlier commits. Stage individual files, review the three checks below and scan a clean export for secrets before publishing.
 
-请勿提交应用产物、运行环境、本机规则、历史记录、任务数据库、凭据、模型文件或日志。推送前核对暂存差异。涉及迁移的改动需验证正常恢复、异常拒绝和回滚，失败时应保留原库。
+## 贡献说明
 
-## Public changes · 公开变更
+使用新分支和虚构资料库开发。运行 `./test.sh` 完成编译、测试和自动清理。说明改动、测试方法与已知限制。同步更新中英文首页和使用指南。
 
-Keep shared features in the community source tree. Maintain machine-specific adapters outside the checkout. Stage individual files and check both the file list and the contents before committing.
+通用功能在社区版源码目录中维护，专属适配保留在仓库外。修改迁移功能时，请验证正常导入、拒绝无效数据和回滚。失败时必须保留原库。
+
+不能提交应用产物、运行环境、本机规则、历史记录、任务数据库、凭据、模型文件或日志。忽略规则无法删除已跟踪文件或历史提交中的敏感内容。请逐个文件暂存，执行以下三项检查，并在发布前扫描独立导出的副本。
 
 ```sh
 git diff --cached --name-status
 git diff --cached --check
 git diff --cached
 ```
-
-Ignore rules help with untracked files. They cannot remove private text from an already tracked file or from earlier commits. Scan a clean export for secrets before publishing. When in doubt, use a fictional example and keep the original offline.
-
-通用功能在社区源码目录中维护，专属适配留在仓库外。按文件暂存，提交前检查文件清单和实际差异。忽略规则只帮助排除未跟踪文件，无法清理已跟踪文件中的敏感文字或历史记录。发布前请扫描独立导出的公开副本。无法判断是否适合公开的内容，请用虚构示例代替，原件留在本机。

@@ -1,78 +1,82 @@
 # AgentSuite
 
-[简体中文](README.zh-CN.md) · [Quick guide](docs/Guide.en.txt) · [MIT license](LICENSE)
+[Chinese edition](README.zh-CN.md) · [Quick guide](docs/Guide.en.txt) · [MIT license](LICENSE)
 
-**Project memory and agent coordination for Codex on macOS.** AgentSuite keeps decisions, evidence and handoffs in a local library that you can inspect, search and move between Macs. The desktop interface is currently in Simplified Chinese. Both English and Chinese guides are included.
+**Local project memory for Codex on Apple silicon Macs.** AgentSuite helps you resume work, check a decision against its source and hand tasks between agents. Each library stores Markdown notes, a fact ledger when configured, and a SQLite database for collaboration. The desktop interface is in Simplified Chinese.
 
-A new session should be able to answer “What did we decide, and where is the evidence?” Start with four short cards for **status, tasks, decisions and risks**. Retrieve the relevant passage, check its version and keep the answer open if the record is incomplete. This workflow can help surface stale or missing context. It cannot guarantee a correct model answer.
+**Version 24.0 is available as source on `main`.** The older `v18.0.0` release archive does not contain the 24.0 features. Build from the current branch to use them.
 
-## 24.0 evidence checks and stress testing
+## Evaluation results
 
-In the connected library's tools directory, run `agent-memory ask "测量仪能保修几年？" --project workspace`. Local Chinese relation patterns cover questions about warranty, responsibility, fees and capacity without a model download. For a confirmed answer, `high` denotes a direct field match and `medium` a verified paraphrase or relation match. Neither is a probability.
+### Version 24.0 · offline checks
 
-A `review` returns `low` and a prompt in `clarification.question`. Ask for the missing detail and query the complete field name again. Add `--at YYYY-MM-DD` for historical lookups. Selecting a field cannot resolve a conflict or renew expired evidence. If no ledger exists, `sources` only suggests notes within the requested project.
+| Check | Result | What was measured |
+| --- | ---: | --- |
+| Built-in regression | **30/30** | 20 correct answers and 10 correct abstentions using automatic retrieval |
+| Replay of two development sets | **196/200** | 172 correct answers, 24 correct abstentions and 4 missed answers |
+| Simulated six-month history | **140/140** | 10 projects, 10,000 records and no cross-project results observed |
 
-Run `agent-eval --stress` to simulate six months across ten projects with 1,000 records each. Options include `--projects` (2–20), `--records` (100–1,500 per project) and `--months` (2–12). The report includes scope leaks, failed checks and median and 95th percentile latency. It uses disposable data without opening the live library, calling a model or scheduling jobs. The results measure rule behavior under synthetic load.
+The two sets scored **96/100** and **100/100**. The previous rules scored 96 and 93 on the same sets. The four remaining questions lacked a clear subject or evidence for the requested day. These questions informed development, so the scores describe regression performance on familiar examples.
 
-## What you can do
+The stress test reopened a synthetic library for each query and checked history, conflicts, expired records, proposals, project boundaries and follow-up questions. One local run took 32.52 seconds, with median query latency of 229 ms and a 95th percentile of 254 ms. Hardware and load affect timing. Six months refers to simulated records.
 
-| Goal | How it works |
-| --- | --- |
-| Resume a project | Read its four cards and follow references to the relevant Markdown source. |
-| Verify a claim | Check content hashes, write receipts, historical versions and time-scoped fact records. |
-| Reuse a lesson | Review a retrospective draft before promoting a reusable lesson. Search shared experience separately from project notes. |
-| Coordinate work | Customize nine starter roles. Assign tasks, track dependencies, reserve files, exchange messages and review deliverables in SQLite. |
-| Connect Codex | Start in a generated workspace or explicitly add a managed section to the effective global instructions file. Backups support removal and repair. |
-| Move to a new Mac | Export a passphrase-protected archive and restore into a new library. Dispatch starts paused. Review external paths before resuming. |
+To repeat the two built-in checks from the repository root with Python 3.11, run
+
+```sh
+python3 -B engine/src/benchmark.py
+python3 -B engine/src/benchmark.py --stress
+```
+
+Both commands create temporary libraries and make no model calls. The separate 200-question development sets are not bundled.
+
+### Earlier model experiments
+
+Two paired trials used the same Codex model within each trial. Each trial compared two retrieval configurations on 100 synthetic Chinese questions, with 88 answerable questions and 12 requiring abstention. A pass required all requested values and matching citations, or a justified abstention.
+
+| Trial | Compared configurations | Model responses passing | Passing after local verification |
+| --- | --- | --- | --- |
+| A | Version 18 keyword search → stage 21 retrieval | 40 → 96 | Stage 21 only · 89 |
+| B | Stage 21 → refined spoken-query rules | 100 → 100 | 81 → 93 |
+
+All counts are out of 100. Trial B used new questions. Verification let 12 more correct responses through on that set. The model experiments predate 24.0. They used structured short answers and do not establish a general hallucination rate.
+
+## How it works
+
+- **Resume work.** Read short summaries of status, tasks, decisions and risks, then open the relevant source passages.
+- **Verify facts.** Search ranks notes using BM25. The fact checker validates registered values against source text, file versions and effective dates. It supports exact field names and a limited set of Chinese paraphrases. Ambiguous requests return a clarification prompt.
+- **Coordinate work.** Start with nine configurable roles. Assign tasks, reserve files, exchange messages and review deliverables. Creating a task does not start a model.
+- **Reuse experience.** Review retrospective drafts before sharing lessons. Search shared experience separately from project notes.
+- **Move libraries.** Import an encrypted archive into a new library. Dispatch starts paused. Review external paths and recreate client grants before resuming.
 
 ## Build from source
 
-This release targets **Apple silicon and macOS 13 or later**. Use a recent Apple Swift toolchain with the macOS SDK, Git, rsync and [uv](https://docs.astral.sh/uv/). The build uses local Apple frameworks and a relocatable CPython runtime. The application engine uses Python's standard library.
-
-From the repository root, run
+Use an **Apple silicon Mac running macOS 13 or later**, a Swift toolchain with the macOS SDK, rsync and [uv](https://docs.astral.sh/uv/). Download the current branch or clone it with Git. From the repository root, run
 
 ```sh
 uv python install 3.11.14
 ./build.sh --keep-app
 ```
 
-The first command may download Python. The build locates the managed runtime offline. If you already have a compatible standalone CPython 3.11 installation, set `AGENTSUITE_PYTHON` to its root directory containing `bin/python3.11` and `lib/libpython3.11.dylib`.
+The first command may download Python. The build locates the managed runtime offline. If you already have a relocatable CPython 3.11 runtime, set `AGENTSUITE_PYTHON` to its root directory containing `bin/python3.11` and `lib/libpython3.11.dylib`.
 
-For routine development, run either `./test.sh` or `./build.sh`. Each builds and tests in a fresh temporary directory and removes that app and compiler cache on success, failure or a handled interruption. Only `./build.sh --keep-app` saves the ad hoc signed app to `build/AgentSuite.app` after tests and signature verification pass. It refuses to overwrite an existing app.
+The build runs tests and verifies the signature before saving the ad hoc signed app to `build/AgentSuite.app`. It refuses to overwrite an existing app. There is no notarized installer. Copy the app to a stable location before creating a library. The memory commands require the macOS sandbox utility.
 
-Copy the app to a stable local location before creating any library. Do not replace an unrelated installation. This is a source release with no notarized installer. The memory commands require the macOS sandbox utility. If the environment check fails, stop and investigate before connecting an existing library.
+For development, `./test.sh` and `./build.sh` both build and test in a temporary directory, then remove the test app and compiler cache. The optional `tests/service_test.py` requires an interactive Mac login and temporarily registers a local job.
 
-## First five minutes
+## First session
 
-1. Open **资料库** (Libraries), enter a name and choose **创建并切换** (Create and switch).
-2. In **项目记忆** (Project memory), select `workspace` and choose **读取摘要** (Read brief).
-3. In **协作控制台** (Collaboration), create a fictional task with distinct execution and review roles. A role is a permission profile. Creating a role or task does not launch a model.
-4. For a project-only trial, open the generated `Workspace` directory in Codex. To opt into global integration, check the selected library and file under **客户端接入** (Client integration). Choose **一键接入 Codex**, then start a new session.
-5. Ask Codex to report the memory location and project ID without writing. Verify them against the library page. A local green check confirms the configuration and tools. Project rules and client permissions still affect each session.
+The following names describe the Chinese interface in English. The [Chinese guide](docs/Guide.txt) lists the original labels.
 
-Switching the desktop library leaves the global connection unchanged. Use **解除接入** (Disconnect) in the same configuration directory to undo the managed edit. See [Codex instruction discovery](https://developers.openai.com/codex/guides/agents-md/) for precedence.
+1. Create a test library in the first sidebar tab. Select the starter project `workspace` in the project memory tab and read the summary.
+2. Reveal the library's `Workspace` directory in Finder and open it in Codex. This lets you try one workspace without editing global instructions.
+3. For global integration, check the library and effective instructions file in the client integration tab. Connect Codex, then start a new session.
+4. Ask Codex to report its library location and project ID without writing anything. Compare them with the app. Switching libraries in the app leaves the global connection unchanged.
 
-## Privacy and limitations
+## Privacy and migration
 
-- Community libraries live under `~/Library/Application Support/AgentSuite Community/`. Local notes, SQLite databases and instruction backups rely on filesystem permissions. Treat them as private.
-- The collaboration console is loopback-only. Keyword search works without a model. Optional vector search requires local Ollama and a matching embedding model. The background review job is opt-in.
-- Invoking a model through Codex can transmit selected context to the configured provider and incur costs. Check authorization, scope and credentials before enabling dispatch.
-- Migration archives use AES-256-GCM and a passphrase-derived key. Keep the passphrase separately. Import only trusted archives. Contents can include personal notes, history, messages and artifacts. The transfer limit is 512 MiB and 30,000 items including internal data. Move external repositories, models and client setup separately.
-- The public build starts with empty templates. It does not discover custom legacy directories or install private rules. Transfers with installation-specific attachments may be incompatible.
+- Community libraries live under `~/Library/Application Support/AgentSuite Community/`. Local notes, databases and instruction backups rely on filesystem permissions.
+- The collaboration console listens on the loopback interface. Background reviews are optional. Local keyword search needs no model. Vector search requires Ollama and a compatible embedding model.
+- Model calls can send selected context to a provider and incur charges. Confirm the scope before enabling dispatch.
+- Export uses AES-256-GCM with a passphrase-derived key. Keep the passphrase separately. The export limits include internal files and metadata. Allow headroom below 512 MiB and 30,000 entries. Move repositories, accounts, models and external dependencies separately.
 
-## Development
-
-| Directory | Contents |
-| --- | --- |
-| `desktop/` | SwiftUI app, local Python bridge, Codex integration and encryption helper |
-| `engine/` | Tool templates, memory governance, retrieval, collaboration, console and dispatch |
-| `scripts/` | Runtime packaging, resource manifest and ad hoc signing |
-| `tests/` | Temporary-library integration tests and an optional login-service test |
-
-The default suite exercises controlled writes, migration, invalid archives, working paths with spaces, rule backup and rollback, and a loopback console. The 30 synthetic retrieval checks measure deterministic behavior. They do not measure model hallucination rates. The separate `tests/service_test.py` requires an interactive Mac login and temporarily registers a local job. It is excluded from the default suite.
-
-Please use synthetic fixtures in issues and pull requests. See [contributing](CONTRIBUTING.md) and [security](SECURITY.md).
-
-## License
-
-[MIT](LICENSE) for the project code and documentation. Third-party runtimes, frameworks, models and external clients retain their respective terms. AgentSuite is an independent project.
+Use fictional data in reports. See [contributing](CONTRIBUTING.md) and [security](SECURITY.md). The [MIT license](LICENSE) covers this project's code and documentation. Third-party components retain their own terms.
