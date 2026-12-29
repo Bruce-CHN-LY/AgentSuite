@@ -1,4 +1,4 @@
-AgentSuite Community 24.0 | Quick guide
+AgentSuite Community 24.1.0 | Quick guide
 
 Start with a test library
 

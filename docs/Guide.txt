@@ -1,4 +1,4 @@
-AgentSuite 社区版 24.0 使用指南
+AgentSuite 社区版 24.1.0 使用指南
 
 创建测试库
 

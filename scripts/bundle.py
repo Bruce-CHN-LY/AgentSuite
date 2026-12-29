@@ -1,5 +1,7 @@
 from pathlib import Path
-import os,shutil,json,hashlib,plistlib,re
+import os,shutil,json,hashlib,plistlib,re,sys
+sys.path.insert(0,str(Path('engine').resolve()))
+import install
 res=Path('build/AgentSuite.app/Contents/Resources')
 dst=res/'kit'
 for f in ('bridge.py','linker.py'):
@@ -45,4 +47,4 @@ for filename in templates:
 (dst/'manifest.json').write_text(json.dumps(manifest))
 for f in ('install.py','platforms_local.py'):
     shutil.copyfile(Path('engine')/f,dst/f)
-(res.parent/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='local.agentsuite.community',CFBundleName='AgentSuite',CFBundleDisplayName='AgentSuite',CFBundleVersion='2400',CFBundleShortVersionString='24.0',CFBundleExecutable='AgentSuite',CFBundlePackageType='APPL',CFBundleIconFile='AppIcon',LSMinimumSystemVersion='13.0',NSHighResolutionCapable=True,NSAppTransportSecurity=dict(NSAllowsLocalNetworking=True),NSDocumentsFolderUsageDescription='从你选择的资料库读取记忆和协作记录，用于本地管理或加密迁移。',NSDesktopFolderUsageDescription='保存手册和你选择的加密迁移文件。')))
+(res.parent/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='local.agentsuite.community',CFBundleName='AgentSuite',CFBundleDisplayName='AgentSuite',CFBundleVersion=install.BUILD_NUMBER,CFBundleShortVersionString=install.VERSION,CFBundleExecutable='AgentSuite',CFBundlePackageType='APPL',CFBundleIconFile='AppIcon',LSMinimumSystemVersion='13.0',NSHighResolutionCapable=True,NSAppTransportSecurity=dict(NSAllowsLocalNetworking=True),NSDocumentsFolderUsageDescription='从你选择的资料库读取记忆和协作记录，用于本地管理或加密迁移。',NSDesktopFolderUsageDescription='保存手册和你选择的加密迁移文件。')))

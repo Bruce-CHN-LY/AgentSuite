@@ -3,6 +3,8 @@ import sys,os,stat,uuid,json,re,hashlib,argparse,subprocess,shutil,time
 from pathlib import Path
 os.umask(0o077)
 sys.dont_write_bytecode=True
+VERSION='24.1.0'
+BUILD_NUMBER='2410'
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 import platforms_local as host
@@ -48,7 +50,7 @@ def build(root,dest,layers):
     if 'semantic' in layers:(dest/'semantic.on').touch()
     if 'desktop' in layers:
         shutil.copyfile(HERE/'platforms_local.py',dest/'console/platforms_local.py')
-    (dest/'release.json').write_text(json.dumps(dict(version='24.0.0',layers=sorted(layers),python=sys.executable),indent=2))
+    (dest/'release.json').write_text(json.dumps(dict(version=VERSION,layers=sorted(layers),python=sys.executable),indent=2))
 def seed(root):
     v=root/'vault'
     if v.exists():

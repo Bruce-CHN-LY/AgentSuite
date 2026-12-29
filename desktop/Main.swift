@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 typealias Obj = [String:Any]
 let resources=Bundle.main.resourceURL!
+let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
 let accent=Color(red:0.02,green:0.44,blue:0.39)
 let ink=Color(red:0.09,green:0.19,blue:0.22)
 let quiet=Color(red:0.32,green:0.39,blue:0.43)
@@ -356,7 +357,7 @@ struct Root:View{
             VStack(alignment:.leading,spacing:9) {
                 Label("本机运行",systemImage:"internaldrive").font(.system(size:12,weight:.medium)).foregroundColor(.mint)
                 Text(w.name).font(.system(size:13,weight:.medium)).lineLimit(3)
-                Text("Community   /   24.0").font(.caption.monospacedDigit()).foregroundColor(.white.opacity(0.6))
+                Text("Community   /   \(appVersion)").font(.caption.monospacedDigit()).foregroundColor(.white.opacity(0.6))
             }.padding(12)
         }.padding(.horizontal,14).padding(.bottom,15).frame(width:205).foregroundColor(.white).background(ink)
     }

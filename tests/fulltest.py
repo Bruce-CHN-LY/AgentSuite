@@ -22,6 +22,28 @@ with tempfile.TemporaryDirectory(dir='/private/tmp') as folder:
     key=d['selected'];v,s,bin,console=b.layout(key)
     assert d['roles']==9 and d['files']==10
     ok('fresh bundled installation')
+    import plistlib
+    bundle = plistlib.loads((res.parent/'Info.plist').read_bytes())
+    metadata = v.parent/'library.json'
+    original = metadata.read_bytes()
+    release = json.loads((bin.parent/'release.json').read_bytes())
+    assert bundle['CFBundleShortVersionString'] == release['version'] == b.VERSION == '24.1.0'
+    assert bundle['CFBundleVersion'] == b.install.BUILD_NUMBER == '2410'
+    assert json.loads(original)['version'] == b.VERSION
+    try:
+        for previous in ('15.0.0', '18.0.0', '24.0.0'):
+            metadata.write_text(json.dumps(dict(json.loads(original), version=previous)))
+            assert b.config(key)[0] == v
+        metadata.write_text(json.dumps(dict(json.loads(original), version='999.0.0')))
+        try:
+            b.config(key)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('unsupported library version accepted')
+    finally:
+        metadata.write_bytes(original)
+    ok('bundle and installation metadata agree, prior libraries remain readable')
     def team(role,*args):
         cmd=[bin/'agent-team','-p','workspace','-a',role,'--worker',role,*args]
         out=subprocess.run(cmd,capture_output=True,env={'HOME':str(p),'PATH':'/usr/bin:/bin'})

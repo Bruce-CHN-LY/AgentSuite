@@ -4,7 +4,7 @@
 
 **Local project memory for Codex on Apple silicon Macs.** AgentSuite helps you resume work, check a decision against its source and hand tasks between agents. Each library stores Markdown notes, a fact ledger when configured, and a SQLite database for collaboration. The desktop interface is in Simplified Chinese.
 
-**Version 24.0 is available as source on `main`.** The older `v18.0.0` release archive does not contain the 24.0 features. Build from the current branch to use them.
+**AgentSuite Community 24.1.0** is available as source. Build from the `v24.1.0` tag for the release version. If you downloaded the initial archive with a 24.0 desktop label, download the updated source and rebuild.
 
 ## Evaluation results
 
