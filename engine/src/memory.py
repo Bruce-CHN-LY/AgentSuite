@@ -5,6 +5,9 @@ import contextlib
 from datetime import datetime, timezone
 import fcntl
 import hashlib
+import heapq
+import subprocess
+import stat
 import json
 import os
 from pathlib import Path
@@ -77,6 +80,251 @@ def scoped(files, project, history=False):
     allowed=(prefix,f'交接记录/{project}/',f'对话归档/{project}/') if history else (prefix,)
     return {k:v for k,v in files.items() if k.startswith(allowed) and k!=prefix+'事实台账.md'}
 
+
+# The full workspace stamp stays on the versioned status card. The CLI
+# renders a smaller projection and never advances a stamp on a read.
+MARK = '<!-- workspace-check-v1 '
+SKIP = {'.git', '.cache', '.venv', 'node_modules', '__pycache__', '.pytest_cache',
+        '.DS_Store', '.ssh', '.gnupg', '.aws', '.governance'}
+
+
+def public_text(value):
+    text = ''.join(c if c.isprintable() else ' ' for c in value)
+    text = re.sub(r'(?i)\b[0-9a-f]{40,64}\b', lambda m: m[0][:7], text)
+    return text if len(text) <= 96 else text[:95] + '…'
+
+
+def split_card(text):
+    body, found, suffix = text.partition(MARK)
+    if not found:
+        return body, None
+    if not suffix.rstrip().endswith(' -->') or MARK in suffix:
+        raise ValueError('INVALID_WORKSPACE_CARD')
+    stamp = json.loads(suffix.rstrip()[:-4])
+    if not isinstance(stamp, dict) or stamp.get('fingerprint') != sha(encode(stamp['roots'])):
+        raise ValueError('INVALID_WORKSPACE_STAMP')
+    return body, stamp
+
+
+def git_output(folder, *args):
+    # Isolate configuration and suppress hooks, helpers and index writes.
+    env = {'PATH':'/usr/bin:/bin', 'LC_ALL':'C', 'GIT_CONFIG_NOSYSTEM':'1',
+           'GIT_CONFIG_GLOBAL':'/dev/null', 'GIT_NO_LAZY_FETCH':'1',
+           'GIT_ALLOW_PROTOCOL':'', 'GIT_TERMINAL_PROMPT':'0'}
+    cmd = ['/usr/bin/git', '--no-optional-locks',
+           '--no-replace-objects', '-c', 'core.hooksPath=/dev/null',
+           '-c', 'core.fsmonitor=false', '-c', 'submodule.recurse=false', *args]
+    try:
+        data = subprocess.check_output(cmd, cwd=folder, env=env, input=b'',
+                                       stderr=subprocess.DEVNULL, timeout=12)
+    except subprocess.SubprocessError as exc:
+        raise ValueError('GIT_INSPECTION_FAILED') from exc
+    if len(data) > 32*1024*1024:
+        raise ValueError('GIT_OUTPUT_LIMIT')
+    return data
+
+
+def repository(folder):
+    run = lambda *argv: git_output(folder, *argv)
+    settings = run('config', '--includes', '--name-only', '-z', '--list')
+    if any(key.startswith(b'filter.') and key.endswith((b'.clean', b'.process'))
+           for key in settings.split(b'\0')):
+        raise ValueError('EXTERNAL_FILTER_CONFIGURED')
+    status = run('status', '--porcelain=v2', '--branch', '--no-ahead-behind',
+                 '--ignore-submodules=all', '--no-renames', '-z', '-uall', '--', '.')
+    index = run('ls-files', '--stage', '-z', '--', '.')
+    extra = run('ls-files', '--others', '--exclude-standard', '-z', '--', '.')
+    records = status.split(b'\0')
+    fields = {key: value.decode() for key, value in
+              (r[2:].split(b' ', 1) for r in records if r.startswith(b'# branch.'))}
+    untracked = [n for n in extra.split(b'\0') if n]
+    files = set(untracked)
+    modules = 0
+    for record in index.split(b'\0'):
+        if record.startswith(b'160000 '):
+            modules += 1
+        elif record:
+            files.add(record.split(b'\t', 1)[1])
+    return dict(branch=fields[b'branch.head'], commit=fields[b'branch.oid'],
+                modified=sum(r.startswith((b'1 ', b'u ')) for r in records),
+                conflicts=sum(r.startswith(b'u ') for r in records),
+                untracked=len(untracked), submodules=modules,
+                status=sha(status), index=sha(index)), files, untracked
+
+
+def inventory(folder):
+    def fail(error):
+        raise error
+    for base, dirs, names in os.walk(folder, onerror=fail):
+        if '.git' in dirs or '.git' in names:
+            raise ValueError('SELECT_SEPARATE_REPOSITORIES')
+        for d in dirs.copy():
+            if d in SKIP or (Path(base)/d).is_symlink():
+                dirs.remove(d)
+                if d not in SKIP:
+                    names.append(d)
+        for name in names:
+            if name not in SKIP and not name.startswith(('._', '~$')):
+                yield os.fsencode((Path(base)/name).relative_to(folder))
+
+
+def inspect_folder(folder):
+    git = any(os.path.lexists(p/'.git') for p in (folder, *folder.parents))
+    if git:
+        info, paths, extra = repository(folder)
+    else:
+        info, paths, extra = {}, set(), []
+        for path in inventory(folder):
+            paths.add(path)
+            if len(paths) > 100000:
+                raise ValueError('WORKSPACE_TOO_LARGE')
+    if len(paths) > 100000:
+        raise ValueError('WORKSPACE_TOO_LARGE')
+    recent = []
+    remaining, limited = 512*1024*1024, 0
+    digest = hashlib.sha256()
+    for name in sorted(paths):
+        digest.update(name + b'\0')
+        parts = name.split(b'/')
+        if any(p in (b'', b'.', b'..') for p in parts):
+            raise ValueError('UNSAFE_WORKSPACE_ENTRY')
+        flags = os.O_RDONLY | os.O_NOFOLLOW
+        with contextlib.ExitStack() as stack:
+            fd = os.open(folder, flags | os.O_DIRECTORY)
+            stack.callback(os.close, fd)
+            try:
+                for part in parts[:-1]:
+                    fd = os.open(part, flags | os.O_DIRECTORY, dir_fd=fd)
+                    stack.callback(os.close, fd)
+                leaf = parts[-1]
+                meta = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+            except (FileNotFoundError, NotADirectoryError):
+                if not git:
+                    raise ValueError('WORKSPACE_MOVED')
+                digest.update(b'gone\0')
+                continue
+            if not git:
+                heapq.heappush(recent, (meta.st_mtime_ns, name))
+                if len(recent) > 10:
+                    heapq.heappop(recent)
+            digest.update(f'{meta.st_mode}/{meta.st_size}/'.encode())
+            if stat.S_ISLNK(meta.st_mode):
+                value = sha(os.readlink(leaf, dir_fd=fd))
+            elif stat.S_ISREG(meta.st_mode) and meta.st_size <= remaining:
+                handle = os.open(leaf, flags | os.O_NONBLOCK, dir_fd=fd)
+                with os.fdopen(handle, 'rb') as source:
+                    if not os.path.samestat(meta, os.fstat(handle)):
+                        raise ValueError('WORKSPACE_MOVED')
+                    value = hashlib.file_digest(source, 'sha256').hexdigest()
+                    if os.fstat(handle).st_ctime_ns != meta.st_ctime_ns:
+                        raise ValueError('WORKSPACE_MOVED')
+                remaining -= meta.st_size
+            else:
+                limited += 1
+                value = str(meta.st_mtime_ns)
+            digest.update(value.encode()+b'\0')
+    if git and (info, paths, extra) != repository(folder):
+        raise ValueError('GIT_CHANGED_DURING_SCAN')
+    return dict(path=str(folder), files=len(paths), metadata_only=limited,
+                content=digest.hexdigest(), **info), recent, extra
+
+
+def change_list(row, old, since, recent, extra):
+    if 'commit' not in row:
+        cutoff = datetime.fromisoformat(since).timestamp() * 1e9
+        return {'mtime_candidates':[public_text(p.decode(errors='replace'))
+                                    for t,p in sorted(recent, reverse=True) if t > cutoff]}
+    folder = Path(row['path'])
+    changes = {}
+    if extra:
+        changes['new'] = [public_text(p.decode(errors='replace')) for p in extra[:10]]
+    selections = [('staged', ('--cached',)), ('unstaged', ())]
+    start, end = old.get('commit', ''), row['commit']
+    if row['branch'] != old.get('branch'):
+        changes['branch'] = public_text(row['branch'])
+    if start != end:
+        try:
+            if not all(re.fullmatch(r'[a-f0-9]{40}(?:[a-f0-9]{24})?', x) for x in (start,end)):
+                raise ValueError('NO_HISTORY')
+            git_output(folder, 'merge-base', '--is-ancestor', start, end)
+            log = git_output(folder, 'log', '-5', '--no-show-signature', '--no-notes',
+                             '--no-textconv', '--no-ext-diff', '--no-decorate', '--no-patch',
+                             '--format=%h %s', '--abbrev=7', '-z', start+'..'+end, '--', '.')
+            changes['recent'] = [public_text(x.decode(errors='replace')) for x in log.split(b'\0') if x]
+            changes['from'] = start[:7]
+            selections.append(('committed', (start,end)))
+        except ValueError:
+            changes['history'] = 'UNAVAILABLE_OR_DIVERGED'
+    left = 10
+    for key, args in selections:
+        raw = git_output(folder, 'diff', '--numstat', '--relative', '--no-textconv',
+                         '--no-ext-diff', '--no-renames', '--ignore-submodules=all', '-z', *args, '--', '.')
+        items = [x for x in raw.split(b'\0') if x]
+        if items:
+            changes[key] = []
+            for line in items[:left]:
+                plus, minus, name = line.decode(errors='replace').split('\t', 2)
+                changes[key].append(f'{public_text(name)} +{plus} -{minus}')
+            if len(items) > left:
+                changes[key+'_omitted'] = len(items)-left
+            left = max(0, left-len(items))
+    return changes
+
+
+def review_workspace(vault, project, old, paths, brief=False):
+    # An imported library must be explicitly rebound before inspecting local paths.
+    binding = sha(encode([str(vault), project, vault.stat().st_dev, vault.stat().st_ino]))
+    moved = old and old.get('binding') != binding
+    if moved and not paths:
+        return dict(result='PATH_CHANGED')
+    previous = [r['path'] for r in old['roots']] if old else []
+    folders = sorted(set(Path(p) for p in (paths or previous)))
+    if not folders:
+        return dict(result='UNBOUND')
+    if len(folders) > 12:
+        raise ValueError('TOO_MANY_ROOTS')
+    for folder in folders:
+        parents = (folder, *folder.parents)
+        if (not folder.is_absolute() or len(folder.parts)<3 or '..' in folder.parts
+                or any(p.is_symlink() or p.name in SKIP for p in parents)
+                or not folder.is_dir() or folder.samefile(Path.home())
+                or any(p.samefile(vault) for p in parents)
+                or any(folder.samefile(p) for p in vault.parents)
+                or any(p in folders for p in folder.parents)):
+            raise ValueError('INVALID_WORKSPACE_ROOT')
+    scans = [inspect_folder(folder) for folder in folders]
+    roots = [r for r,_,_ in scans]
+    mark = dict(roots=roots, binding=binding, checked_at=now(), fingerprint=sha(encode(roots)))
+    partial = any(r['metadata_only'] or r.get('submodules') for r in roots)
+    if any(r.get('conflicts') for r in roots):
+        state = 'CONFLICT'
+    elif not old:
+        state = 'NO_BASELINE'
+    elif moved or previous != [str(p) for p in folders]:
+        state = 'PATH_CHANGED'
+    elif old['fingerprint'] != mark['fingerprint']:
+        state = 'CHANGED'
+    else:
+        state = 'PARTIAL' if partial else 'MATCH'
+    if not brief:
+        return dict(result=state, partial=partial, snapshot=mark)
+    views = []
+    for i,(row,recent,extra) in enumerate(scans):
+        view = {k:row[k] for k in ('modified','untracked','conflicts','submodules','metadata_only') if row.get(k)}
+        if 'commit' in row:
+            view.update(commit=row['commit'][:7] if row['commit']!='(initial)' else None,
+                        modified=row['modified'], untracked=row['untracked'])
+        else:
+            view['files'] = row['files']
+        if state == 'CHANGED' and row != old['roots'][i]:
+            try:
+                view['changes'] = change_list(row, old['roots'][i], old['checked_at'], recent, extra)
+            except (ValueError, OSError, OverflowError):
+                view['changes'] = {'note':'HINTS_UNAVAILABLE'}
+        views.append(view)
+    return dict(result=state, partial=partial, **(views[0] if len(views)==1 else {'roots':views}))
+
+
 class Memory:
     def __init__(self, root):
         self.root = Path(root).absolute()
@@ -147,12 +395,60 @@ class Memory:
                 'next_offset': start + limit if len(data) > start + limit else None,
                 'historical_evidence': name.startswith(('对话归档/', '交接记录/'))}
 
-    def brief(self, project):
+    def workspace(self, project, paths, brief=False):
+        files = scoped(self.gate()['files'], project)
+        card = self.read(f'项目/{project}/状态.md', limit=MAX_FILE, checked_files=files)
+        try:
+            _, old = split_card(card['text'])
+            return review_workspace(self.root, project, old, paths, brief)
+        except (ValueError, OSError, KeyError, IndexError, TypeError) as exc:
+            return dict(result='UNVERIFIED', error=public_text(str(exc)))
+
+    def brief(self, project, paths=None):
         gate = self.gate()
-        paths = ['规则/治理规则.md'] + [f'项目/{project}/{x}.md' for x in ['状态', '任务', '决策', '风险']]
-        return {'result': gate['result'], 'checked_at': gate['checked_at'], 'vault_id': gate['vault_id'],
-                'sources': [self.read(p, limit=420, checked_files=gate['files']) for p in paths],
-                'note': '只读当前任务摘要。next_offset 非空时须按需回读。历史证据不构成新授权。'}
+        sources = []
+        for name in ['规则/治理规则.md'] + [f'项目/{project}/{x}.md' for x in ('状态','任务','决策','风险')]:
+            doc = self.read(name, limit=MAX_FILE, checked_files=gate['files'])
+            text = doc['text'].partition(MARK)[0] if name.endswith('/状态.md') else doc['text']
+            doc.update(text=text[:420], next_offset=420 if len(text)>420 else None)
+            sources.append(doc)
+        return {'result':gate['result'], 'checked_at':gate['checked_at'], 'vault_id':gate['vault_id'],
+                'workspace':self.workspace(project, paths, True), 'sources':sources,
+                'note':'只读当前任务摘要。next_offset 非空时须按需回读。历史证据不构成新授权。'}
+
+    def write_input(self, args):
+        raw = args.input.read_bytes()
+        saving = args.workspace or args.fingerprint or args.rebind
+        match = re.fullmatch(r'项目/([a-z0-9][a-z0-9_-]{0,63})/状态\.md', args.path)
+        if not match or match[1] == 'shared-experience':
+            if saving:
+                raise ValueError('STATUS_CARD_REQUIRED')
+            return raw
+        files = self.gate()['files']
+        old = None
+        if args.path in files:
+            _, old = split_card(self.read(args.path, limit=MAX_FILE, checked_files=files)['text'])
+        body, supplied = split_card(raw.decode())
+        if supplied and supplied != old:
+            raise ValueError('MANAGED_WORKSPACE_STAMP')
+        if saving:
+            if not (args.workspace and args.fingerprint):
+                raise ValueError('PATH_AND_FINGERPRINT_REQUIRED')
+            review = review_workspace(self.root, match[1], old, args.workspace)
+            if review['result']=='CONFLICT':
+                raise ValueError('WORKSPACE_CONFLICT')
+            if review['result']=='PATH_CHANGED' and not args.rebind:
+                raise ValueError('REBIND_REQUIRED')
+            if review['snapshot']['fingerprint'] != args.fingerprint:
+                raise ValueError('WORKSPACE_CHANGED_SINCE_REVIEW')
+            if not (args.event and old and old['fingerprint']==args.fingerprint
+                    and re.fullmatch(r'[a-zA-Z0-9_-]{1,100}', args.event)
+                    and self.path(f'.governance/events/{args.event}.json').exists()):
+                old = review['snapshot']
+        if not old:
+            return raw
+        stamp = json.dumps(old, ensure_ascii=False, separators=(',',':')).replace('--',r'\u002d\u002d')
+        return (body.rstrip('\r\n')+'\n\n'+MARK+stamp+' -->\n').encode()
 
     def commit(self, name, data, expected, task, evidence, event=None):
         if not name.startswith(('项目/', '交接记录/', '对话归档/')) or not name.endswith('.md'):
@@ -319,8 +615,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=DEFAULT_ROOT)
     subs = parser.add_subparsers(dest='command', required=True)
-    subs.add_parser('check')
+    subs.add_parser('check').add_argument('--summary', action='store_true')
     p = subs.add_parser('brief'); p.add_argument('--project', default='workspace')
+    p.add_argument('--workspace', action='append')
+    p = subs.add_parser('workspace', help='Inspect verified project folders without saving')
+    p.add_argument('--project', required=True)
+    p.add_argument('--workspace', action='append')
     p = subs.add_parser('read'); p.add_argument('path'); p.add_argument('--start', type=int, default=0); p.add_argument('--limit', type=int, default=1800)
     p = subs.add_parser('search'); p.add_argument('query'); p.add_argument('--limit', type=int, default=3)
     p.add_argument('--project',required=True)
@@ -329,6 +629,9 @@ def main():
     import facts
     facts.options(subs)
     p = subs.add_parser('write'); p.add_argument('path'); p.add_argument('--input', required=True, type=Path); p.add_argument('--expected', required=True); p.add_argument('--task', required=True); p.add_argument('--evidence', required=True); p.add_argument('--event')
+    p.add_argument('--workspace', action='append')
+    p.add_argument('--fingerprint')
+    p.add_argument('--rebind', action='store_true')
     p = subs.add_parser('restore'); p.add_argument('path'); p.add_argument('--version', required=True); p.add_argument('--expected', required=True); p.add_argument('--task', required=True); p.add_argument('--evidence', required=True)
     subs.add_parser('recover')
     p = subs.add_parser('archive'); p.add_argument('session')
@@ -340,14 +643,18 @@ def main():
             raise ValueError('INVALID_PROJECT')
         memory = Memory(args.root)
         with memory.locked(write=args.command in ('fact-add', 'write', 'restore', 'recover', 'archive')):
-            if args.command == 'check': result = memory.check()
-            elif args.command == 'brief': result = memory.brief(args.project)
+            if args.command == 'check':
+                result = memory.check()
+                if args.summary:
+                    result = dict(result=result['result'], errors=result['errors'])
+            elif args.command == 'workspace': result = memory.workspace(args.project, args.workspace)
+            elif args.command == 'brief': result = memory.brief(args.project, args.workspace)
             elif args.command == 'read': result = memory.read(args.path, args.start, args.limit)
             elif args.command == 'search': result = memory.search(args.query,args.limit,args.project,args.history,args.literal)
             elif args.command in ('fact-add','fact','verify','ask'): result=facts.execute(memory,args)
             elif args.command == 'write':
                 if args.input.stat().st_size > MAX_FILE: raise ValueError('INPUT_TOO_LARGE')
-                result = memory.commit(args.path, args.input.read_bytes(), None if args.expected == 'absent' else args.expected, args.task, args.evidence, args.event)
+                result = memory.commit(args.path, memory.write_input(args), None if args.expected == 'absent' else args.expected, args.task, args.evidence, args.event)
             elif args.command == 'restore':
                 if not re.fullmatch(r'[a-f0-9]{64}', args.version): raise ValueError('INVALID_VERSION')
                 data = memory.path(f'.governance/history/{args.version}.md').read_bytes()
@@ -356,7 +663,7 @@ def main():
             elif args.command == 'recover': result = memory.recover()
             elif args.command == 'archive': result = archive_session(memory, args.session)
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 2 if result.get('errors') or result.get('result')=='REVIEW' else 0
+        return 2 if result.get('errors') or result.get('result') in ('REVIEW','UNVERIFIED','CONFLICT') else 0
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
         print(json.dumps({'result': 'BLOCKED', 'error': str(error)}, ensure_ascii=False))
         return 2

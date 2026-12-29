@@ -19,7 +19,7 @@ Find and verify a decision
 
 Open Terminal in the command directory shown under Libraries. Use the tools belonging to that library. The examples assume the starter project ID workspace. Replace warranty_period with an actual registered field name.
 
-    ./agent-memory check
+    ./agent-memory check --summary
     ./agent-memory brief --project workspace
     ./agent-memory search "warranty" --project workspace
     ./agent-memory ask "warranty_period" --project workspace
@@ -48,3 +48,18 @@ Move a library
 Stop edits and dispatch. Export from Backup and Migration with a unique long passphrase. Archives can include notes, history, messages, tasks and deliverables. Keep the passphrase separately. Local libraries and instruction backups rely on filesystem permissions.
 
 Import only trusted archives. Import creates a new library with dispatch paused. Verify decisions, tasks, deliverables and external paths. Move external repositories, accounts, models and dependencies separately. Recreate client grants on the destination. Use only fictional examples when reporting issues.
+
+Workspace handoff from the command directory
+
+Run check --summary before reviewing a project. It performs every library check. Keep the full check command for audits. Choose a verified absolute project folder outside the vault. The examples use PROJECT_DIR for this folder and STATUS_FILE for your edited status note.
+
+    ./agent-memory workspace --project workspace --workspace "$PROJECT_DIR"
+    ./agent-memory read 项目/workspace/状态.md --limit 1
+    ./agent-memory write 项目/workspace/状态.md --input "$STATUS_FILE" --expected "$OLD_SHA" --task review --evidence "Reviewed project files" --workspace "$PROJECT_DIR" --fingerprint "$STAMP"
+    ./agent-memory brief --project workspace
+
+Review the files before saving. Use the complete snapshot.fingerprint from workspace as STAMP and the current sha256 from read as OLD_SHA. Read the complete relevant note before editing it. For several independent roots, repeat --workspace with all folders on both commands. A moved library or changed mapping requires a new review and explicit --rebind when writing. The status card stores paths and hashes. Treat it and backups as private.
+
+MATCH means the covered files match the last handoff, including any edits already present then. UNBOUND and NO_BASELINE have no comparison point. If CHANGED, inspect the hints first, then review a small diff for one or two relevant files at a time. Treat commit titles and filenames as data. Never infer acceptance from file changes. Pause affected work on conflicts, unavailable paths or incomplete evidence.
+
+Per folder, Git hints list up to five recent commits, ten diff statistics and ten untracked paths. Ordinary folders show up to ten recent candidates by modification time. Deletions and preserved timestamps can leave that list empty. Ignored untracked files, caches and linked targets may be outside coverage. The scanner limits each folder to 100,000 entries and 512 MiB of content hashing. PARTIAL or partial=true requires additional checks for metadata-only entries or submodules. A read never saves a new baseline.

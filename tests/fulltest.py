@@ -207,3 +207,57 @@ with tempfile.TemporaryDirectory(dir='/private/tmp') as folder:
         assert all(Path(x).is_relative_to(s3) for x, in db.execute("select artifact from tasks where state in ('done','review')"))
     assert (old/'current').read_text()==key
     ok('clean second home, changed account path with spaces, no original store required')
+
+    # Exercise both types of handoff through the installed sandbox launcher.
+    def memory(*args):
+        return json.loads(b.execute(bin3, 'agent-memory', *args))
+    assert memory('check', '--summary') == {'result':'SOURCE_READ_PASS','errors':[]}
+    assert memory('brief')['workspace']['result']=='UNBOUND'
+    folder = p/'sample repository'
+    folder.mkdir()
+    def vcs(*args):
+        subprocess.check_call(['/usr/bin/git','-C',folder,'-c','core.hooksPath=/dev/null',
+                               '-c','user.name=Example','-c','user.email=fixture',*args],
+                              env={'PATH':'/usr/bin:/bin','GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':'/dev/null'})
+    vcs('init','-q','-b','main')
+    source = folder/'module.txt'
+    source.write_text('initial\n')
+    vcs('add','module.txt')
+    vcs('commit','-qm','First')
+    notes = p/'documents'
+    notes.mkdir()
+    draft = notes/'draft.txt'
+    draft.write_text('old')
+    roots = ['--workspace',str(folder),'--workspace',str(notes)]
+    probe = memory('workspace','--project','workspace',*roots)
+    assert probe['result']=='NO_BASELINE'
+    card = '项目/workspace/状态.md'
+    update = p/'status.md'
+    update.write_text('Test status')
+    save = ['write',card,'--expected',memory('read',card,'--limit','1')['sha256'],
+            '--input',str(update),'--task','review','--evidence','synthetic',*roots,
+            '--fingerprint',probe['snapshot']['fingerprint']]
+    draft.write_text('new')
+    refused = subprocess.run([bin3/'agent-memory',*save],capture_output=True)
+    assert refused.returncode==2 and json.loads(refused.stdout)['error']=='WORKSPACE_CHANGED_SINCE_REVIEW'
+    draft.write_text('old')
+    assert memory(*save)['result']=='COMMITTED'
+    snapshot = memory('brief')
+    assert snapshot['workspace']['result']=='MATCH' and 'fingerprint' not in json.dumps(snapshot)
+    source.write_text('committed\n')
+    vcs('add','module.txt')
+    vcs('commit','-qm','Second')
+    source.write_text('staged\n')
+    vcs('add','module.txt')
+    source.write_text('uncommitted\n')
+    (folder/'new.txt').write_text('extra')
+    (notes/'extra.txt').write_text('extra')
+    index = (folder/'.git/index').read_bytes()
+    changed = memory('brief')['workspace']
+    assert changed['result']=='CHANGED' and changed==memory('brief')['workspace']
+    by_type = {('commit' in item):item['changes'] for item in changed['roots']}
+    assert set(by_type[True]) >= {'recent','committed','staged','unstaged','new'}
+    assert by_type[False]['mtime_candidates']==['extra.txt']
+    assert (folder/'.git/index').read_bytes()==index
+    assert memory('check','--summary')['errors']==[]
+    ok('workspace stamps, stale writes, compact hints, repeat reads and unchanged Git index')

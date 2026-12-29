@@ -48,6 +48,10 @@ All counts are out of 100. Trial B used new questions. Verification let 12 more 
 - **Reuse experience.** Review retrospective drafts before sharing lessons. Search shared experience separately from project notes.
 - **Move libraries.** Import an encrypted archive into a new library. Dispatch starts paused. Review external paths and recreate client grants before resuming.
 
+## Workspace handoffs
+
+Run `agent-memory check --summary` for the full integrity check with compact output. A saved handoff lets `brief` compare Git or ordinary project folders without updating the baseline. Changed projects show bounded commit and file summaries. See [the guide](docs/Guide.en.txt) for the write protocol and coverage limits.
+
 ## Build from source
 
 Use an **Apple silicon Mac running macOS 13 or later**, a Swift toolchain with the macOS SDK, rsync and [uv](https://docs.astral.sh/uv/). Download the current branch or clone it with Git. From the repository root, run

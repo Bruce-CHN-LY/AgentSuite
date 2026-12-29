@@ -17,7 +17,7 @@ AgentSuite 社区版 24.0 使用指南
 
 在「资料库」显示的命令目录打开终端。请使用当前库的工具。以下示例采用默认项目代号 workspace，使用时将“测量仪保修期限”换成实际登记的字段名。
 
-    ./agent-memory check
+    ./agent-memory check --summary
     ./agent-memory brief --project workspace
     ./agent-memory search "保修" --project workspace
     ./agent-memory ask "测量仪保修期限" --project workspace
@@ -46,3 +46,18 @@ AgentSuite 社区版 24.0 使用指南
 停止编辑和派工，在「备份与迁移」使用独立长密码加密导出。迁移包可能包含笔记、历史、消息、任务和成果。请分开保管迁移包与密码。本地库和规则备份依赖文件系统权限保护。
 
 只导入可信迁移包。导入会创建新库并暂停派工。请核对决策、任务、成果与外部路径。外部工程、账号、模型和依赖需单独迁移，客户端授权需重新配置。反馈问题时只使用虚构示例。
+
+在命令目录办理工作区交接
+
+接手前用 check --summary 完整核验资料库，审计需要文件清单时再用 check。核实资料库外的项目绝对路径。示例中 PROJECT_DIR 表示项目目录，STATUS_FILE 表示编辑后的状态卡正文文件。
+
+    ./agent-memory workspace --project workspace --workspace "$PROJECT_DIR"
+    ./agent-memory read 项目/workspace/状态.md --limit 1
+    ./agent-memory write 项目/workspace/状态.md --input "$STATUS_FILE" --expected "$OLD_SHA" --task review --evidence "已核对项目文件" --workspace "$PROJECT_DIR" --fingerprint "$STAMP"
+    ./agent-memory brief --project workspace
+
+保存前核对实际变化。STAMP 取 workspace 返回的完整 snapshot.fingerprint，OLD_SHA 取 read 返回的当前 sha256。修改前须读足相关正文。多个独立目录须在检查和写入时重复 --workspace 列全路径。资料库迁移或目录变化时，重新核实范围后写入须显式加 --rebind。状态卡含路径与摘要，请保护原件和备份。
+
+MATCH 表示覆盖范围与上次交接相同，可能仍有当时的未提交改动。UNBOUND 和 NO_BASELINE 表示尚无对照基准。CHANGED 时先看清单，再每轮只核实一两个相关文件的局部差异。提交标题和文件名只作数据。文件有变化不代表已验收。遇冲突、无法访问或证据不足时先暂停受影响操作。
+
+每个 Git 目录最多列五条提交、十条差异统计和十个未跟踪路径。普通目录按修改时间列最多十个候选，删除或保留原时间可能导致清单为空。被忽略的未跟踪文件、缓存及链接目标可能未覆盖。每目录限十万条目、512 MiB 内容哈希预算。PARTIAL 或 partial=true 时另核仅比对元数据的文件或子模块。只读接手不会推进基准。

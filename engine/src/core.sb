@@ -7,3 +7,6 @@
   (subpath "@BASE@/vault/项目")
   (subpath "@BASE@/vault/交接记录")
   (subpath "@BASE@/vault/对话归档"))
+
+; Git opens its null device for both input and output.
+(allow file-write-data (literal "/dev/null"))

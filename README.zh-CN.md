@@ -48,6 +48,10 @@ python3 -B engine/src/benchmark.py --stress
 - **复用经验**。先审阅复盘草稿，再决定是否共享。共享经验与项目笔记分开检索。
 - **迁移资料库**。导入加密迁移包时创建新库，默认暂停派工。恢复前请核对外部路径，重新配置客户端授权。
 
+## 工作区交接
+
+使用 `agent-memory check --summary` 完整校验资料库并仅返回结果和异常。保存交接基准后，`brief` 只读比对 Git 与普通目录，发现变化时附简短的提交和文件清单。写入方法和覆盖范围见[使用指南](docs/Guide.txt)。
+
 ## 从源码构建
 
 需要**搭载 Apple 芯片且运行 macOS 13 或更高版本的 Mac**，以及带 macOS SDK 的 Swift 工具链、rsync 和 [uv](https://docs.astral.sh/uv/)。下载主分支源码或使用 Git 克隆仓库，在根目录运行以下命令。
