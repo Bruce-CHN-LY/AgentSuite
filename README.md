@@ -4,7 +4,9 @@
 
 **Local project memory for Codex on Apple silicon Macs.** AgentSuite helps you resume work, check a decision against its source and hand tasks between agents. Each library stores Markdown notes, a fact ledger when configured, and a SQLite database for collaboration. The desktop interface is in Simplified Chinese.
 
-**AgentSuite Community 24.1.0** is available as source. Build from the `v24.1.0` tag for the release version. If you downloaded the initial archive with a 24.0 desktop label, download the updated source and rebuild.
+**AgentSuite Community 24.2.0** is available as source. Build from the `v24.2.0` tag. Back up existing libraries before upgrading and rebuild their tools in Client Integration.
+
+Chinese fact queries now check the requested property, including role details, scope and conflicting decisions. A verified name alone cannot establish who covers a shift or who reports to whom. Support for paraphrases remains limited.
 
 ## Evaluation results
 

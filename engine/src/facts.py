@@ -72,12 +72,27 @@ def guidance(reason, answers, candidates, matches):
         'specify_date': '请确认具体日期和要核对的状态。若是当天发生的事件，能提供当日记录吗？',
         'ambiguous_fields': '有多个可能的字段，请确认要查哪个对象和字段？',
         'missing_field': '还缺一个字段，请分别给出两项的完整名称。',
+        'incompatible_measure': '字段的单位或时间精度与问法不一致，请核对登记口径。',
         'incomplete_evidence': '候选证据不全，可以把问题拆成单个字段分别核对吗？',
         'unknown': '没有当日有效的确认记录，能提供有效日期或已确认的原文吗？',
+        'decision_conflict': '同项目存在与台账不一致的决议，请核对生效日、适用范围和正式替代记录。',
+        'scope_unverified': '当前记录不能证实所问范围，请提供对应合同、批次或适用条款。',
+        'unclear_scope': '请明确适用的合同、订单类别或批次，再核对相应范围的记录。',
         'conflict': '同一字段存在相互冲突的有效记录，哪份是当前生效的依据？',
         'stale': '来源已经变化，能提供重新核对后的原文吗？',
+        'ambiguous_target': '请明确最终要查询的对象和属性，排除项不会作为答案。',
+        'missing_reason': '尚无能说明本次决定原因的有效证据，能提供相应的正式说明吗？',
+        'missing_event': '当日有效的状态不能证明事件发生或未发生。能提供对应事件或日期记录吗？',
+        'missing_authority': '需要确认这次决定的审批人或决策主体，能提供批准记录吗？',
+        'unverified_change': '所述变更与已登记的前后值不符，请核对日期、数值和单位。',
+        'missing_target': '目标字段未完整匹配，请提供缺少的对象、属性或已确认的原文。',
         'no_ledger': '这个项目还没有事实台账，请提供要核对的原文或笔记名称。',
     }
+    if reason and reason.startswith('role_target_'):
+        from role_target import HINTS
+        return dict(confidence='low', basis=reason,
+                    clarification=dict(question=HINTS[reason.removeprefix('role_target_')],
+                                       fields=[], retry='ask'))
     prompt = prompts.get(reason, '请补充要查的对象和具体属性，或者给出完整字段名。')
     return dict(confidence='low', basis=reason,
                 clarification=dict(question=prompt, fields=choices, retry='ask'))
@@ -120,7 +135,9 @@ class Ledger:
         state='unknown'
         if any(r['id'] in stale for r in facts):state='stale'
         elif len({(r['value'],r['unit']) for r in facts})>1:state='conflict'
-        elif facts:state='confirmed'
+        elif facts:
+            from decisions import conflicts
+            state='decision_conflict' if conflicts(self,key,date,facts) else 'confirmed'
         return dict(result=state,project=self.project,key=key,at=date,version=self.version or 'absent',
                     value=facts[0]['value'] if state=='confirmed' else None,
                     unit=facts[0]['unit'] if state=='confirmed' else None,
@@ -164,9 +181,18 @@ class Ledger:
         # conflict, scope, source and proposal checks against the current ledger.
         if query.strip() in keys:
             matches = {query.strip(): 'exact'}
+        import focus
+        request = None if query.strip() in keys else focus.plan(query, keys)
+        import intent
+        route = intent.route(query, keys, request)
+        if route is not None:
+            request = route.request
+        if request is not None:
+            matches = {key: matches.get(key, 'phrase') for key in request.keys}
         rows = ((r['quote'], r['key'], dict(id=r['id'], path=r['source'], key=r['key']))
-                for r in self.rows)
-        _, candidates = ranking.rank(query, rows, 3, field_matches=matches)
+                for r in self.rows if request is None or r['key'] in matches)
+        search = request.text if request and 0 < len(request.text) <= 500 else query
+        _, candidates = ranking.rank(search, rows, 3, field_matches=matches)
 
         def finish(reason=None, answers=None):
             check(self.files == self.m.gate()['files'], 'SOURCE_CHANGED')
@@ -186,31 +212,92 @@ class Ledger:
             return finish('specify_date')
         if not keys:
             return finish('no_ledger')
-        if relative:
+        if relative and route is None:
             # A fact valid on a day is not proof an event occurred on that day.
             state = matches and all(k.endswith(('进度', '状态', '待办事项', '剩余工作')) for k in matches)
             if ((relative[0] != '今天' and not state)
                     or re.search('发生|为什么|为何|原因|停工|停下|变更|更改|新增|完成了', query)):
                 return finish('specify_date')
+        import scope_rules as coverage
+        if coverage.UNCLEAR.search(query) or re.search(r'(?:我|我们)?这(?:一)?(?:单|批|份合同)(?:的|适用|里|中|按)', query):
+            return finish('unclear_scope')
+        # Narrow recovery only for otherwise unmatched single questions.
+        # Ranking, the full catalogue and all original proof checks stay in force.
+        recovered = None
+        scope_text = query
+        if not matches and request is None and route is None and not intents and not relative:
+            import spoken
+            recovered = spoken.resolve(query,keys)
+            if recovered:
+                matches = {recovered.key:'phrase'}
+                scope_text = recovered.scope_text
         if not matches:
-            return finish('insufficient_match')
+            return finish(request.problem if request else 'insufficient_match')
+        # The role can be just the subject of a different requested fact.
+        # Share this check across literal, phrase and spoken matches.
+        import role_target
+        target = role_target.resolve(query,keys,matches,request is None and route is None)
+        if target:
+            if not target.key:
+                return finish('role_target_'+target.field)
+            matches = {target.key:matches.get(target.key,'phrase')}
         required = 2 if re.search(r'两项|两者|分别|两个字段|\b2\s*项', query) else 1
+        scopes = coverage.shared(scope_text,matches)
+        if scopes:
+            required = 1
         if required == 1 and len(matches) == 2 and re.search('和|与|以及|、', query):
             required = 2
+        if request:
+            # Constrained multi-part requests may expose only individually
+            # supported context. No partial result is a confirmed answer.
+            if required > request.count:
+                return finish('missing_field')
+            required = len(request.keys)
         if len(matches) != required:
             return finish('ambiguous_fields' if len(matches) > required else 'missing_field')
         if not set(matches).issubset({c['key'] for c in candidates}):
             return finish('incomplete_evidence')
         answers = []
+        problems = []
         for key, match in matches.items():
             state = self.lookup(key, when)
             if state['result'] != 'confirmed':
-                return finish(state['result'])
+                problems.append(state['result'])
+                continue
+            if target and not role_target.supported(target,state,when):
+                problems.append('role_target_'+target.field)
+                continue
+            if recovered and not spoken.compatible(recovered,state):
+                problems.append('incompatible_measure')
+                continue
+            if route is not None:
+                issue = intent.applicable(self, route, key, state, when)
+                if issue:
+                    problems.append(issue)
+                    continue
+            if scopes:
+                proved = [t for t in scopes if coverage.supported(self,state,t)]
+                if len(proved)<len(scopes):
+                    problems.append('scope_unverified')
+                if not proved:
+                    continue
+            elif any(not coverage.supported(self,state,t) for t in coverage.required(scope_text,key,matches)):
+                problems.append('scope_unverified')
+                continue
             citations = [{k: row[k] for k in ('id','source','sha256','quote','from')}
                          for row in state['evidence']]
             check(citations, 'MISSING_EVIDENCE')
             answers.append(dict(key=key, match=match, value=state['value'],
                                 unit=state['unit'], evidence=citations))
+        if problems:
+            result = finish(problems[0])
+            if answers and (scopes or (len(matches)>1 and '分别' in query and all(k in query for k in matches))):
+                result['verified_context'] = answers
+                if scopes:
+                    result['verified_scopes'] = proved
+            return result
+        if request and request.problem:
+            return dict(finish(request.problem), verified_context=answers)
         return finish(answers=answers)
 
     def audit(self,claims):

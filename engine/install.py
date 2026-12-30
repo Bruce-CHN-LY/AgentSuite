@@ -3,8 +3,8 @@ import sys,os,stat,uuid,json,re,hashlib,argparse,subprocess,shutil,time
 from pathlib import Path
 os.umask(0o077)
 sys.dont_write_bytecode=True
-VERSION='24.1.0'
-BUILD_NUMBER='2410'
+VERSION='24.2.0'
+BUILD_NUMBER='2420'
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 import platforms_local as host

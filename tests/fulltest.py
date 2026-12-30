@@ -27,11 +27,11 @@ with tempfile.TemporaryDirectory(dir='/private/tmp') as folder:
     metadata = v.parent/'library.json'
     original = metadata.read_bytes()
     release = json.loads((bin.parent/'release.json').read_bytes())
-    assert bundle['CFBundleShortVersionString'] == release['version'] == b.VERSION == '24.1.0'
-    assert bundle['CFBundleVersion'] == b.install.BUILD_NUMBER == '2410'
+    assert bundle['CFBundleShortVersionString'] == release['version'] == b.VERSION == '24.2.0'
+    assert bundle['CFBundleVersion'] == b.install.BUILD_NUMBER == '2420'
     assert json.loads(original)['version'] == b.VERSION
     try:
-        for previous in ('15.0.0', '18.0.0', '24.0.0'):
+        for previous in ('15.0.0', '18.0.0', '24.0.0', '24.1.0'):
             metadata.write_text(json.dumps(dict(json.loads(original), version=previous)))
             assert b.config(key)[0] == v
         metadata.write_text(json.dumps(dict(json.loads(original), version='999.0.0')))
@@ -151,6 +151,10 @@ with tempfile.TemporaryDirectory(dir='/private/tmp') as folder:
     event('礼堂核载人数', '三十人', '2024-02-01')
     event('门厅负责人', '甲', '2024-02-01')
     event('储物柜材质', '钢', '2024-02-01')
+    event('西厅负责人', '乙', '2024-02-01')
+    event('西厅负责人直属上级', '丙', '2024-02-01')
+    event('北厅关闭时间', '17:45', '2024-02-01')
+    event('入口保修期限', '3年', '2024-02-01')
     docs['项目/demo/事实台账.md'] = facts.format_ledger(events)
     trial = facts.Ledger(benchmark.fixture(p/'dates',docs), 'demo')
     def check_day(q):
@@ -171,6 +175,20 @@ with tempfile.TemporaryDirectory(dir='/private/tmp') as folder:
         assert result['confidence']=='medium' and result['clarification'] is None
         assert result['answers'][0]['value']==value and result['answers'][0]['evidence']
     assert not check_day('东门厅这边归谁管？')['answers']
+    # Verify the role and its requested relation separately.
+    for suffix in ('的联系电话？', '向谁汇报工作？', '的直属上级叫什么？', '今天请假，谁替他当班？'):
+        response = check_day('门厅负责人' + suffix)
+        assert response['result'] == 'review' and not response['answers']
+        assert not response.get('verified_context') and response['clarification']['question']
+    assert check_day('门厅负责人是谁？')['answers'][0]['value'] == '甲'
+    assert check_day('西厅负责人的直属上级是谁？')['answers'][0]['value'] == '丙'
+    assert not check_day('西厅负责人向谁汇报？')['answers']
+    assert check_day('北厅几点闭馆？')['answers'][0]['value'] == '17:45'
+    assert check_day('入口保修期限在海外合同下是多少？')['result'] == 'review'
+    assert check_day('不用查门厅负责人，只查西厅负责人。')['answers'][0]['value'] == '乙'
+    for module in ('focus', 'intent', 'decisions', 'scope_rules', 'spoken', 'role_target'):
+        assert (bin2.parent/'lib'/(module+'.py')).is_file()
+    ok('bundled role properties, scope, spoken queries and exclusions')
     assert not check_day('礼堂最多能坐多少人和缺少的两项')['answers']
     assert check_day('公园工程做到哪了')['clarification']['fields']==['公园改造进度','公园建设进度']
     assert check_day('公园建设进度')['answers'][0]['value']=='完工'

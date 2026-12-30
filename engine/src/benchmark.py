@@ -66,6 +66,7 @@ def corpus(root):
 def respond(q,ctx):
     # Same deterministic resolver in all three arms. No expected labels as input.
     ledger=facts.Ledger.__new__(facts.Ledger)
+    ledger.scope={}  # Each arm sees only its supplied rows, without extra documents.
     ledger.rows=ctx
     ledger.version=None
     ledger.project='demo'

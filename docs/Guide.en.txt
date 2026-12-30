@@ -1,4 +1,4 @@
-AgentSuite Community 24.1.0 | Quick guide
+AgentSuite Community 24.2.0 | Quick guide
 
 Start with a test library
 
@@ -29,6 +29,8 @@ If the integrity check fails, preserve the original files and investigate before
 The ask command checks a project's fact ledger. Use the full field name for English records. A limited set of Chinese paraphrases is supported. Use --at YYYY-MM-DD to look up a historical state. A record in effect on a date cannot by itself establish that an event occurred that day.
 
 For confirmed results, cite the value and source in answers. High confidence means a direct field match. Medium means a verified phrase or relation match. Neither is a probability.
+
+For role questions, register the specific property against the same role. Shift coverage needs evidence for the requested day. For a partial response, keep the overall review status. Show verified_context only with its limitations and any verified_scopes. A candidate is never an answer.
 
 A review result has low confidence. Use clarification.question to request missing information. After clarification, query the complete field again. If multiple fields are involved, check each one. Conflicting or expired evidence still requires a valid source. When no ledger exists, sources can suggest project notes for manual review.
 

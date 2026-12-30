@@ -58,7 +58,7 @@ def layout(k):
     return v,s,b,c
 def config(k):
     v,s,b,c=layout(k)
-    check(json.loads(read(v.parent/'library.json'))['version'] in ('15.0.0','18.0.0','24.0.0',VERSION),'资料版本不兼容')
+    check(json.loads(read(v.parent/'library.json'))['version'] in ('15.0.0','18.0.0','24.0.0','24.1.0',VERSION),'资料版本不兼容')
     return v,s,b,c
 def doctor(k):
     v,s,b,c=config(k)
